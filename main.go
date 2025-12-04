@@ -1,0 +1,38 @@
+package main
+
+import (
+	"crawler/ai"
+	"crawler/api"
+	"crawler/db"
+	"fmt"
+	"log"
+
+	"github.com/gin-gonic/gin"
+)
+
+func main() {
+
+	apiKey := "AIzaSyBIVseWgnwpMVRQCtCUEyu5CXteFHO4KLk"
+	err := ai.InitGemini(apiKey)
+	if err != nil {
+		log.Fatal("Error inicializando Gemini:", err)
+	}
+	defer ai.CloseGemini()
+	fmt.Println("Gemini inicializado correctamente\n")
+
+	err = db.Connect()
+	if err != nil {
+		log.Fatal("Error conectando a MongoDB:", err)
+	}
+	fmt.Println("MongoDB conectado correctamente\n")
+
+	router := gin.Default()
+
+	api.SetupRoutes(router)
+
+	fmt.Println("Iniciando servidor en http://localhost:8080")
+	fmt.Println("Para ver los endpoints disponibles, visita: http://localhost:8080")
+	if err := router.Run(":8080"); err != nil {
+		log.Fatal("Error iniciando servidor:", err)
+	}
+}
