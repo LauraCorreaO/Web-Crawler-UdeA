@@ -30,6 +30,13 @@ func main() {
 
 	api.SetupRoutes(router)
 
+	// Serve dashboard static files
+	// - Visit http://localhost:8080/dashboard to open the dashboard
+	router.Static("/dashboard", "./frontend")
+	router.GET("/dashboard", func(c *gin.Context) {
+		c.File("./frontend/index.html")
+	})
+
 	fmt.Println("Iniciando servidor en http://localhost:8080")
 	fmt.Println("Para ver los endpoints disponibles, visita: http://localhost:8080")
 	if err := router.Run(":8080"); err != nil {

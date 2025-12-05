@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Dashboard - Web Crawler</title>
+  <link rel="stylesheet" href="/dashboard/css/styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Dashboard - Web Crawler</h1>
+    <p>Visualización rápida de sentimiento e impacto</p>
+  </header>
+
+  <main>
+    <section class="cards">
+      <div class="card">
+        <h2>Distribución de Sentimiento</h2>
+        <canvas id="sentimentChart" width="400" height="300"></canvas>
+      </div>
+
+      <div class="card">
+        <h2>Top Impact (Total Score)</h2>
+        <canvas id="impactChart" width="400" height="300"></canvas>
+      </div>
+    </section>
+
+    <section class="controls">
+      <button id="refreshBtn">Actualizar</button>
+      <small>Última actualización: <span id="lastUpdate">—</span></small>
+    </section>
+
+    <section class="top-list">
+      <h3>Artículos con mayor impacto</h3>
+      <ol id="topImpactList"></ol>
+    </section>
+  </main>
+
+  <script src="/dashboard/js/dashboard.js"></script>
+</body>
+</html>

@@ -446,6 +446,21 @@ func GetTopImpactArticles(limit int, scoreType string) ([]SemanticArticle, error
 		return nil, err
 	}
 
+	// Ensure returned articles include a computed ImpactScore. If missing, calculate and persist it.
+	for i, art := range articles {
+		if art.ImpactScore.CalculatedAt.IsZero() {
+			impact := CalculateImpactScore(art)
+			articles[i].ImpactScore = impact
+
+			// Persist the calculated impact score back to MongoDB so future queries return it
+			_, err := collection.UpdateOne(ctx, bson.M{"content_hash": art.ContentHash}, bson.M{"$set": bson.M{"impact_score": impact}})
+			if err != nil {
+				// Log and continue; don't fail the whole request because of a single update error
+				fmt.Printf("Warning: no se pudo persistir impact_score para %s: %v\n", art.ContentHash, err)
+			}
+		}
+	}
+
 	return articles, nil
 }
 
