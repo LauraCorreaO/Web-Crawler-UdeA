@@ -23,6 +23,14 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/extract/semantic/single", ExtractSemanticSingleHandler)
 	router.GET("/articles/random", GetRandomArticleHandler)
 
+	// Rutas de análisis de sentimiento
+	router.GET("/sentiment/articles", GetArticlesBySentimentHandler) // ?sentiment=positive o ?sentiment=negative
+	router.GET("/sentiment/stats", GetSentimentStatsHandler)
+
+	// Rutas de Impact Score
+	router.GET("/impact/top", GetTopImpactArticlesHandler) // ?limit=10&score_type=total
+	router.GET("/impact/stats", GetImpactStatsHandler)
+
 	// Información de la API
 	router.GET("/", func(c *gin.Context) {
 		c.JSON(200, gin.H{

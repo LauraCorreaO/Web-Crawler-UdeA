@@ -37,6 +37,10 @@ type SemanticArticle struct {
 	ResearchInfo ResearchInfo `bson:"research_info"`
 
 	ExtractedAt time.Time `bson:"extracted_at"`
+
+	SentimentAnalysis SentimentAnalysis `bson:"sentiment_analysis"`
+
+	ImpactScore ImpactScore `bson:"impact_score"`
 }
 
 type UdeALink struct {
@@ -56,6 +60,76 @@ type ResearchInfo struct {
 	Results          []string `bson:"results"`
 	SocialImpact     string   `bson:"social_impact"`
 	ResearchSummary  string   `bson:"research_summary"`
+}
+
+type SentimentAnalysis struct {
+	// Sentimiento general
+	OverallSentiment string  `bson:"overall_sentiment"` // "positive", "negative", "neutral"
+	SentimentScore   float64 `bson:"sentiment_score"`   // -1.0 (muy negativo) a 1.0 (muy positivo)
+	Confidence       float64 `bson:"confidence"`        // 0.0 a 1.0
+
+	// Sentimientos específicos por tema
+	HealthImpact   ImpactSentiment `bson:"health_impact"`   // Impacto en salud
+	SocialImpact   ImpactSentiment `bson:"social_impact"`   // Impacto social
+	EconomicImpact ImpactSentiment `bson:"economic_impact"` // Impacto económico
+
+	// Análisis detallado
+	PositiveAspects []string `bson:"positive_aspects"` // Aspectos positivos mencionados
+	NegativeAspects []string `bson:"negative_aspects"` // Aspectos negativos mencionados
+	NeutralAspects  []string `bson:"neutral_aspects"`  // Aspectos neutrales
+
+	// Emociones detectadas
+	Emotions []string `bson:"emotions"` // esperanza, preocupación, urgencia, optimismo, etc.
+
+	// Palabras clave de sentimiento
+	PositiveKeywords []string `bson:"positive_keywords"`
+	NegativeKeywords []string `bson:"negative_keywords"`
+
+	// Contexto
+	IsCrisis        bool   `bson:"is_crisis"`        // ¿Es sobre una crisis?
+	IsBreakthrough  bool   `bson:"is_breakthrough"`  // ¿Es un avance/logro?
+	RequiresAction  bool   `bson:"requires_action"`  // ¿Requiere acción urgente?
+	ToneDescription string `bson:"tone_description"` // Descripción del tono general
+}
+
+type ImpactSentiment struct {
+	Sentiment   string   `bson:"sentiment"`   // "positive", "negative", "neutral", "mixed"
+	Score       float64  `bson:"score"`       // -1.0 a 1.0
+	Indicators  []string `bson:"indicators"`  // Frases que indican el sentimiento
+	Description string   `bson:"description"` // Descripción del impacto
+}
+
+type ImpactScore struct {
+	// Score total (0-100)
+	TotalScore float64 `bson:"total_score"`
+
+	// Componentes del score
+	UdeARelevance     ComponentScore `bson:"udea_relevance"`     // 30%
+	ThematicImpact    ComponentScore `bson:"thematic_impact"`    // 20%
+	SentimentScore    ComponentScore `bson:"sentiment_score"`    // 20%
+	MediaReach        ComponentScore `bson:"media_reach"`        // 20%
+	ContributionDepth ComponentScore `bson:"contribution_depth"` // 10%
+
+	// Métricas alternativas (para el IIS)
+	MediaExposure     float64 `bson:"media_exposure"`     // EM (0-100)
+	SentimentPolarity float64 `bson:"sentiment_polarity"` // SP (0-100)
+	PolicyInfluence   float64 `bson:"policy_influence"`   // PP (0-100)
+	EngagementScore   float64 `bson:"engagement_score"`   // ES (0-100)
+
+	// IIS (Integrated Impact Score)
+	IIS float64 `bson:"iis"` // 0.35(EM) + 0.25(SP) + 0.25(PP) + 0.15(ES)
+
+	// Metadata
+	CalculatedAt time.Time `bson:"calculated_at"`
+	Version      string    `bson:"version"` // "v1.0"
+}
+
+// ComponentScore componente individual del score
+type ComponentScore struct {
+	Score       float64  `bson:"score"`       // 0-100
+	Weight      float64  `bson:"weight"`      // Peso en el cálculo total
+	Explanation string   `bson:"explanation"` // Explicación del puntaje
+	Factors     []string `bson:"factors"`     // Factores que contribuyen
 }
 
 func ExtractSemanticInfo(article CleanedArticle) (SemanticArticle, error) {
@@ -90,6 +164,17 @@ func ExtractSemanticInfo(article CleanedArticle) (SemanticArticle, error) {
 		fmt.Printf("Error extrayendo información de investigación: %v\n", err)
 	} else {
 		semantic.ResearchInfo = parseResearchInfo(researchInfo)
+	}
+
+	fmt.Println("Analizando sentimiento...")
+	sentimentAnalysis, err := AnalyzeSentiment(article)
+	if err != nil {
+		fmt.Printf("Error en análisis de sentimiento: %v\n", err)
+	} else {
+		semantic.SentimentAnalysis = sentimentAnalysis
+		fmt.Printf("Sentimiento: %s (score: %.2f)\n",
+			sentimentAnalysis.OverallSentiment,
+			sentimentAnalysis.SentimentScore)
 	}
 
 	return semantic, nil

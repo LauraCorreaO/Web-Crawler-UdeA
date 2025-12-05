@@ -1,14 +1,18 @@
 package api
 
 import (
+	"context"
 	"crawler/ai"
 	"crawler/db"
 	"crawler/sites"
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 var crawlerMutex sync.Mutex
@@ -275,8 +279,6 @@ func ExtractSemanticHandler(c *gin.Context) {
 			})
 			return
 		}
-	} else {
-
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -296,6 +298,58 @@ func ExtractSemanticHandler(c *gin.Context) {
 		fmt.Printf("Extracción semántica completada:\n")
 		fmt.Printf("  - Artículos procesados: %d\n", processed)
 		fmt.Printf("  - Errores: %d\n", errors)
+
+		// === START: calcular y guardar ImpactScore para todos los artículos ===
+		fmt.Println("Iniciando cálculo de Impact Scores...")
+		collection := db.GetCollection("semantic_articles")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		// Obtener todos los artículos semánticos
+		cursor, err := collection.Find(ctx, bson.M{})
+		if err != nil {
+			fmt.Printf("Error obteniendo artículos: %v\n", err)
+			return
+		}
+		defer cursor.Close(ctx)
+
+		impactCalculated := 0
+		impactErrors := 0
+
+		for cursor.Next(ctx) {
+			var semantic sites.SemanticArticle
+			if err := cursor.Decode(&semantic); err != nil {
+				fmt.Printf("Error decodificando artículo: %v\n", err)
+				impactErrors++
+				continue
+			}
+
+			// Calcular ImpactScore
+			impact := sites.CalculateImpactScore(semantic)
+
+			// Actualizar documento con el ImpactScore
+			update := bson.M{
+				"$set": bson.M{
+					"impact_score": impact,
+					"ImpactScore":  impact,
+					"updated_at":   time.Now(),
+				},
+			}
+
+			_, err = collection.UpdateOne(ctx, bson.M{"content_hash": semantic.ContentHash}, update)
+			if err != nil {
+				fmt.Printf("Error guardando impact_score para %s: %v\n", semantic.ContentHash, err)
+				impactErrors++
+				continue
+			}
+
+			impactCalculated++
+		}
+
+		fmt.Printf("Cálculo de Impact Scores completado:\n")
+		fmt.Printf("  - Scores calculados: %d\n", impactCalculated)
+		fmt.Printf("  - Errores: %d\n", impactErrors)
+		// === END: calcular y guardar ImpactScore ===
 	}()
 }
 
@@ -341,6 +395,30 @@ func ExtractSemanticSingleHandler(c *gin.Context) {
 		return
 	}
 
+	// === START: calcular y guardar ImpactScore ===
+	fmt.Println("Calculando Impact Score...")
+	impact := sites.CalculateImpactScore(semantic)
+	semantic.ImpactScore = impact
+
+	collection := db.GetCollection("semantic_articles")
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	update := bson.M{
+		"$set": bson.M{
+			"impact_score": impact,
+			"ImpactScore":  impact,
+			"updated_at":   time.Now(),
+		},
+	}
+
+	_, err = collection.UpdateOne(ctx, bson.M{"content_hash": semantic.ContentHash}, update, options.Update().SetUpsert(true))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo guardar impact_score: " + err.Error()})
+		return
+	}
+	// === END: calcular y guardar ImpactScore ===
+
 	fmt.Println("Artículo procesado exitosamente")
 
 	c.JSON(http.StatusOK, gin.H{
@@ -370,6 +448,98 @@ func GetRandomArticleHandler(c *gin.Context) {
 			"date":         article.Date,
 			"text_preview": article.Text[:min(200, len(article.Text))] + "...",
 		},
+	})
+}
+
+// GetArticlesBySentimentHandler endpoint para filtrar por sentimiento
+func GetArticlesBySentimentHandler(c *gin.Context) {
+	sentiment := c.Query("sentiment") // positive, negative, neutral
+
+	if sentiment == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"status":  "error",
+			"message": "Parámetro 'sentiment' requerido (positive/negative/neutral)",
+		})
+		return
+	}
+
+	articles, err := sites.GetArticlesBySentiment(sentiment)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"status":  "error",
+			"message": fmt.Sprintf("Error obteniendo artículos: %v", err),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":    "success",
+		"sentiment": sentiment,
+		"count":     len(articles),
+		"data":      articles,
+	})
+}
+
+// GetSentimentStatsHandler endpoint para estadísticas de sentimiento
+func GetSentimentStatsHandler(c *gin.Context) {
+	stats, err := sites.GetSentimentStats()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"status":  "error",
+			"message": fmt.Sprintf("Error obteniendo estadísticas: %v", err),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status": "success",
+		"data":   stats,
+	})
+}
+
+// GetTopImpactArticlesHandler obtiene artículos con mayor impacto
+func GetTopImpactArticlesHandler(c *gin.Context) {
+	limit := 10
+	if limitParam := c.Query("limit"); limitParam != "" {
+		fmt.Sscanf(limitParam, "%d", &limit)
+	}
+
+	scoreType := c.Query("score_type") // "total" o "iis"
+	if scoreType == "" {
+		scoreType = "total"
+	}
+
+	articles, err := sites.GetTopImpactArticles(limit, scoreType)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"status":  "error",
+			"message": fmt.Sprintf("Error obteniendo artículos: %v", err),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":     "success",
+		"score_type": scoreType,
+		"count":      len(articles),
+		"data":       articles,
+	})
+}
+
+// GetImpactStatsHandler obtiene estadísticas de impacto
+func GetImpactStatsHandler(c *gin.Context) {
+	stats, err := sites.GetImpactStats()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"status":  "error",
+			"message": fmt.Sprintf("Error obteniendo estadísticas: %v", err),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status": "success",
+		"data":   stats,
 	})
 }
 
