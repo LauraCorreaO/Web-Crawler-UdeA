@@ -299,13 +299,11 @@ func ExtractSemanticHandler(c *gin.Context) {
 		fmt.Printf("  - Artículos procesados: %d\n", processed)
 		fmt.Printf("  - Errores: %d\n", errors)
 
-		// === START: calcular y guardar ImpactScore para todos los artículos ===
 		fmt.Println("Iniciando cálculo de Impact Scores...")
 		collection := db.GetCollection("semantic_articles")
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		// Obtener todos los artículos semánticos
 		cursor, err := collection.Find(ctx, bson.M{})
 		if err != nil {
 			fmt.Printf("Error obteniendo artículos: %v\n", err)
@@ -324,10 +322,8 @@ func ExtractSemanticHandler(c *gin.Context) {
 				continue
 			}
 
-			// Calcular ImpactScore
 			impact := sites.CalculateImpactScore(semantic)
 
-			// Actualizar documento con el ImpactScore
 			update := bson.M{
 				"$set": bson.M{
 					"impact_score": impact,
@@ -349,7 +345,6 @@ func ExtractSemanticHandler(c *gin.Context) {
 		fmt.Printf("Cálculo de Impact Scores completado:\n")
 		fmt.Printf("  - Scores calculados: %d\n", impactCalculated)
 		fmt.Printf("  - Errores: %d\n", impactErrors)
-		// === END: calcular y guardar ImpactScore ===
 	}()
 }
 
@@ -395,7 +390,6 @@ func ExtractSemanticSingleHandler(c *gin.Context) {
 		return
 	}
 
-	// === START: calcular y guardar ImpactScore ===
 	fmt.Println("Calculando Impact Score...")
 	impact := sites.CalculateImpactScore(semantic)
 	semantic.ImpactScore = impact
@@ -417,7 +411,6 @@ func ExtractSemanticSingleHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo guardar impact_score: " + err.Error()})
 		return
 	}
-	// === END: calcular y guardar ImpactScore ===
 
 	fmt.Println("Artículo procesado exitosamente")
 
@@ -451,9 +444,8 @@ func GetRandomArticleHandler(c *gin.Context) {
 	})
 }
 
-// GetArticlesBySentimentHandler endpoint para filtrar por sentimiento
 func GetArticlesBySentimentHandler(c *gin.Context) {
-	sentiment := c.Query("sentiment") // positive, negative, neutral
+	sentiment := c.Query("sentiment")
 
 	if sentiment == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -480,7 +472,6 @@ func GetArticlesBySentimentHandler(c *gin.Context) {
 	})
 }
 
-// GetSentimentStatsHandler endpoint para estadísticas de sentimiento
 func GetSentimentStatsHandler(c *gin.Context) {
 	stats, err := sites.GetSentimentStats()
 	if err != nil {
@@ -497,7 +488,6 @@ func GetSentimentStatsHandler(c *gin.Context) {
 	})
 }
 
-// GetTopImpactArticlesHandler obtiene artículos con mayor impacto
 func GetTopImpactArticlesHandler(c *gin.Context) {
 	limit := 10
 	if limitParam := c.Query("limit"); limitParam != "" {
@@ -526,7 +516,6 @@ func GetTopImpactArticlesHandler(c *gin.Context) {
 	})
 }
 
-// GetImpactStatsHandler obtiene estadísticas de impacto
 func GetImpactStatsHandler(c *gin.Context) {
 	stats, err := sites.GetImpactStats()
 	if err != nil {

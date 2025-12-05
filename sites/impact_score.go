@@ -12,29 +12,28 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-// CalculateImpactScore calcula el score de impacto de un artículo
 func CalculateImpactScore(article SemanticArticle) ImpactScore {
 	score := ImpactScore{
 		CalculatedAt: time.Now(),
 		Version:      "v1.0",
 	}
 
-	// 1. Relevancia con UdeA (30%)
+	//Relevancia con UdeA (30%)
 	score.UdeARelevance = calculateUdeARelevance(article)
 
-	// 2. Impacto Temático (20%)
+	//Impacto Temático (20%)
 	score.ThematicImpact = calculateThematicImpact(article)
 
-	// 3. Sentiment Score (20%)
+	//Sentiment Score (20%)
 	score.SentimentScore = calculateSentimentComponent(article)
 
-	// 4. Alcance del Medio (20%)
+	//Alcance del Medio (20%)
 	score.MediaReach = calculateMediaReach(article)
 
-	// 5. Profundidad del Aporte (10%)
+	//Profundidad del Aporte (10%)
 	score.ContributionDepth = calculateContributionDepth(article)
 
-	// Calcular score total (0-100)
+	//Calcular score total (0-100)
 	score.TotalScore =
 		score.UdeARelevance.Score*score.UdeARelevance.Weight +
 			score.ThematicImpact.Score*score.ThematicImpact.Weight +
@@ -121,7 +120,7 @@ func calculateThematicImpact(article SemanticArticle) ComponentScore {
 
 	// Pesos por área temática
 	areaWeights := map[string]float64{
-		"Salud":                90.0, // Máxima prioridad
+		"Salud":                90.0,
 		"Medio ambiente":       80.0,
 		"Ciencia y Tecnología": 75.0,
 		"Educación":            70.0,

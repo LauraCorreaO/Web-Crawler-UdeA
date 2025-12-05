@@ -12,7 +12,7 @@ import (
 
 func main() {
 
-	apiKey := "AIzaSyBIVseWgnwpMVRQCtCUEyu5CXteFHO4KLk"
+	apiKey := "API_KEY_GEMINI"
 	err := ai.InitGemini(apiKey)
 	if err != nil {
 		log.Fatal("Error inicializando Gemini:", err)

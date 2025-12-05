@@ -63,44 +63,37 @@ type ResearchInfo struct {
 }
 
 type SentimentAnalysis struct {
-	// Sentimiento general
-	OverallSentiment string  `bson:"overall_sentiment"` // "positive", "negative", "neutral"
-	SentimentScore   float64 `bson:"sentiment_score"`   // -1.0 (muy negativo) a 1.0 (muy positivo)
-	Confidence       float64 `bson:"confidence"`        // 0.0 a 1.0
+	OverallSentiment string  `bson:"overall_sentiment"`
+	SentimentScore   float64 `bson:"sentiment_score"`
+	Confidence       float64 `bson:"confidence"`
 
-	// Sentimientos específicos por tema
-	HealthImpact   ImpactSentiment `bson:"health_impact"`   // Impacto en salud
-	SocialImpact   ImpactSentiment `bson:"social_impact"`   // Impacto social
-	EconomicImpact ImpactSentiment `bson:"economic_impact"` // Impacto económico
+	HealthImpact   ImpactSentiment `bson:"health_impact"`
+	SocialImpact   ImpactSentiment `bson:"social_impact"`
+	EconomicImpact ImpactSentiment `bson:"economic_impact"`
 
-	// Análisis detallado
-	PositiveAspects []string `bson:"positive_aspects"` // Aspectos positivos mencionados
-	NegativeAspects []string `bson:"negative_aspects"` // Aspectos negativos mencionados
-	NeutralAspects  []string `bson:"neutral_aspects"`  // Aspectos neutrales
+	PositiveAspects []string `bson:"positive_aspects"`
+	NegativeAspects []string `bson:"negative_aspects"`
+	NeutralAspects  []string `bson:"neutral_aspects"`
 
-	// Emociones detectadas
-	Emotions []string `bson:"emotions"` // esperanza, preocupación, urgencia, optimismo, etc.
+	Emotions []string `bson:"emotions"`
 
-	// Palabras clave de sentimiento
 	PositiveKeywords []string `bson:"positive_keywords"`
 	NegativeKeywords []string `bson:"negative_keywords"`
 
-	// Contexto
-	IsCrisis        bool   `bson:"is_crisis"`        // ¿Es sobre una crisis?
-	IsBreakthrough  bool   `bson:"is_breakthrough"`  // ¿Es un avance/logro?
-	RequiresAction  bool   `bson:"requires_action"`  // ¿Requiere acción urgente?
-	ToneDescription string `bson:"tone_description"` // Descripción del tono general
+	IsCrisis        bool   `bson:"is_crisis"`
+	IsBreakthrough  bool   `bson:"is_breakthrough"`
+	RequiresAction  bool   `bson:"requires_action"`
+	ToneDescription string `bson:"tone_description"`
 }
 
 type ImpactSentiment struct {
-	Sentiment   string   `bson:"sentiment"`   // "positive", "negative", "neutral", "mixed"
-	Score       float64  `bson:"score"`       // -1.0 a 1.0
-	Indicators  []string `bson:"indicators"`  // Frases que indican el sentimiento
-	Description string   `bson:"description"` // Descripción del impacto
+	Sentiment   string   `bson:"sentiment"`
+	Score       float64  `bson:"score"`
+	Indicators  []string `bson:"indicators"`
+	Description string   `bson:"description"`
 }
 
 type ImpactScore struct {
-	// Score total (0-100)
 	TotalScore float64 `bson:"total_score"`
 
 	// Componentes del score
@@ -121,15 +114,14 @@ type ImpactScore struct {
 
 	// Metadata
 	CalculatedAt time.Time `bson:"calculated_at"`
-	Version      string    `bson:"version"` // "v1.0"
+	Version      string    `bson:"version"`
 }
 
-// ComponentScore componente individual del score
 type ComponentScore struct {
-	Score       float64  `bson:"score"`       // 0-100
-	Weight      float64  `bson:"weight"`      // Peso en el cálculo total
-	Explanation string   `bson:"explanation"` // Explicación del puntaje
-	Factors     []string `bson:"factors"`     // Factores que contribuyen
+	Score       float64  `bson:"score"`
+	Weight      float64  `bson:"weight"`
+	Explanation string   `bson:"explanation"`
+	Factors     []string `bson:"factors"`
 }
 
 func ExtractSemanticInfo(article CleanedArticle) (SemanticArticle, error) {
