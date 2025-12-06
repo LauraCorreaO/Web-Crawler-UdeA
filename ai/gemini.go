@@ -13,7 +13,7 @@ import (
 
 var (
 	geminiClient *genai.Client
-	modelName    = "gemini-2.0-flash"
+	modelName    = "gemini-2.0-flash-lite"
 )
 
 func InitGemini(key string) error {

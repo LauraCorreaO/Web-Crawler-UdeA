@@ -28,6 +28,11 @@ func AnalyzeSentiment(article CleanedArticle) (SentimentAnalysis, error) {
 	// 3. Combinar ambos análisis
 	combined := combineAnalyses(ruleBased, aiAnalysis)
 
+	// Marcar la fuente y la hora de cómputo. Actualmente Gemini no está
+	// implementado (analyzeWithGemini retorna error), así que usamos "rules".
+	combined.Source = "rules"
+	combined.ComputedAt = time.Now()
+
 	return combined, nil
 }
 

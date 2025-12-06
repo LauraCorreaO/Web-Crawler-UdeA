@@ -120,6 +120,50 @@ func CrawlElColombanoHandler(c *gin.Context) {
 	}()
 }
 
+func CrawlElEspectadorHandler(c *gin.Context) {
+	var req CrawlRequest
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Falta el campo 'keyword'"})
+		return
+	}
+
+	crawlerMutex.Lock()
+	if isCrawling {
+		crawlerMutex.Unlock()
+		c.JSON(http.StatusConflict, gin.H{
+			"status":  "error",
+			"message": "Ya hay un crawler en ejecución. Espera a que termine.",
+		})
+		return
+	}
+	isCrawling = true
+	crawlerMutex.Unlock()
+
+	defer func() {
+		crawlerMutex.Lock()
+		isCrawling = false
+		crawlerMutex.Unlock()
+	}()
+
+	// Respuesta inmediata
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "iniciado",
+		"message": fmt.Sprintf("Iniciando crawler de El Espectador con keyword: %s", req.Keyword),
+		"source":  "El Espectador",
+	})
+
+	// Ejecutar en segundo plano
+	go func() {
+		fmt.Println("Iniciando crawler de El Espectador...")
+		articles := sites.CrawlElEspectador(req.Keyword)
+
+		fmt.Printf("El Espectador: %d artículos extraídos\n", len(articles))
+		saved := sites.SaveArticles(articles)
+		fmt.Printf("El Espectador: %d artículos guardados en MongoDB\n", saved)
+	}()
+}
+
 func CrawlBothHandler(c *gin.Context) {
 	var req CrawlRequest
 
@@ -351,6 +395,156 @@ func ExtractSemanticHandler(c *gin.Context) {
 		fmt.Printf("  - Errores: %d\n", impactErrors)
 		// === END: calcular y guardar ImpactScore ===
 	}()
+}
+
+// ExtractSemanticOnlyHandler ejecuta solamente la extracción semántica (no calcula ImpactScore)
+func ExtractSemanticOnlyHandler(c *gin.Context) {
+	crawlerMutex.Lock()
+	if isCrawling {
+		crawlerMutex.Unlock()
+		c.JSON(http.StatusConflict, gin.H{
+			"status":  "error",
+			"message": "Ya hay un proceso en ejecución. Espera a que termine.",
+		})
+		return
+	}
+	isCrawling = true
+	crawlerMutex.Unlock()
+
+	defer func() {
+		crawlerMutex.Lock()
+		isCrawling = false
+		crawlerMutex.Unlock()
+	}()
+
+	var req struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := c.ShouldBindJSON(&req); err == nil && req.APIKey != "" {
+		if err := ai.InitGemini(req.APIKey); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"status":  "error",
+				"message": fmt.Sprintf("Error inicializando Gemini: %v", err),
+			})
+			return
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "iniciado",
+		"message": "Iniciando extracción semántica de artículos (solo semantic)...",
+	})
+
+	go func() {
+		fmt.Println("Iniciando extracción semántica (solo semantic)...")
+		processed, errors, err := sites.ExtractAllSemanticInfo()
+
+		if err != nil {
+			fmt.Printf("Error durante la extracción semántica: %v\n", err)
+			return
+		}
+
+		fmt.Printf("Extracción semántica completada:\n")
+		fmt.Printf("  - Artículos procesados: %d\n", processed)
+		fmt.Printf("  - Errores: %d\n", errors)
+	}()
+}
+
+// CalculateImpactHandler calcula el ImpactScore para un artículo (por content_hash) o para todos
+func CalculateImpactHandler(c *gin.Context) {
+	crawlerMutex.Lock()
+	if isCrawling {
+		crawlerMutex.Unlock()
+		c.JSON(http.StatusConflict, gin.H{
+			"status":  "error",
+			"message": "Ya hay un proceso en ejecución. Espera a que termine.",
+		})
+		return
+	}
+	isCrawling = true
+	crawlerMutex.Unlock()
+
+	defer func() {
+		crawlerMutex.Lock()
+		isCrawling = false
+		crawlerMutex.Unlock()
+	}()
+
+	var req struct {
+		ContentHash string `json:"content_hash"`
+	}
+	// Bind but ignore error (allow empty body)
+	_ = c.ShouldBindJSON(&req)
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "iniciado",
+		"message": "Iniciando cálculo de ImpactScore...",
+	})
+
+	go func(contentHash string) {
+		fmt.Println("Iniciando cálculo de Impact Scores...")
+		collection := db.GetCollection("semantic_articles")
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		if contentHash != "" {
+			// Calcular para un artículo específico
+			var semantic sites.SemanticArticle
+			err := collection.FindOne(ctx, bson.M{"content_hash": contentHash}).Decode(&semantic)
+			if err != nil {
+				fmt.Printf("No se encontró artículo semantic para %s: %v\n", contentHash, err)
+				return
+			}
+
+			impact := sites.CalculateImpactScore(semantic)
+
+			update := bson.M{"$set": bson.M{"impact_score": impact, "ImpactScore": impact, "updated_at": time.Now()}}
+			_, err = collection.UpdateOne(ctx, bson.M{"content_hash": contentHash}, update, options.Update().SetUpsert(true))
+			if err != nil {
+				fmt.Printf("Error guardando impact_score para %s: %v\n", contentHash, err)
+				return
+			}
+
+			fmt.Printf("ImpactScore calculado y guardado para %s: %v\n", contentHash, impact.TotalScore)
+			return
+		}
+
+		// Calcular para todos los artículos
+		cursor, err := collection.Find(ctx, bson.M{})
+		if err != nil {
+			fmt.Printf("Error obteniendo artículos: %v\n", err)
+			return
+		}
+		defer cursor.Close(ctx)
+
+		impactCalculated := 0
+		impactErrors := 0
+
+		for cursor.Next(ctx) {
+			var semantic sites.SemanticArticle
+			if err := cursor.Decode(&semantic); err != nil {
+				fmt.Printf("Error decodificando artículo: %v\n", err)
+				impactErrors++
+				continue
+			}
+
+			impact := sites.CalculateImpactScore(semantic)
+
+			update := bson.M{"$set": bson.M{"impact_score": impact, "ImpactScore": impact, "updated_at": time.Now()}}
+			_, err = collection.UpdateOne(ctx, bson.M{"content_hash": semantic.ContentHash}, update)
+			if err != nil {
+				fmt.Printf("Error guardando impact_score para %s: %v\n", semantic.ContentHash, err)
+				impactErrors++
+				continue
+			}
+
+			impactCalculated++
+		}
+
+		fmt.Printf("Cálculo de Impact Scores completado:\n")
+		fmt.Printf("  - Scores calculados: %d\n", impactCalculated)
+		fmt.Printf("  - Errores: %d\n", impactErrors)
+	}(req.ContentHash)
 }
 
 func ExtractSemanticSingleHandler(c *gin.Context) {

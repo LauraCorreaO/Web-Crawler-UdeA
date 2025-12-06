@@ -90,6 +90,9 @@ type SentimentAnalysis struct {
 	IsBreakthrough  bool   `bson:"is_breakthrough"`  // ¿Es un avance/logro?
 	RequiresAction  bool   `bson:"requires_action"`  // ¿Requiere acción urgente?
 	ToneDescription string `bson:"tone_description"` // Descripción del tono general
+	// Metadata
+	Source     string    `bson:"source"`      // "rules" or "gemini"
+	ComputedAt time.Time `bson:"computed_at"` // cuándo se calculó
 }
 
 type ImpactSentiment struct {
@@ -166,15 +169,30 @@ func ExtractSemanticInfo(article CleanedArticle) (SemanticArticle, error) {
 		semantic.ResearchInfo = parseResearchInfo(researchInfo)
 	}
 
-	fmt.Println("Analizando sentimiento...")
-	sentimentAnalysis, err := AnalyzeSentiment(article)
-	if err != nil {
-		fmt.Printf("Error en análisis de sentimiento: %v\n", err)
+	// Antes de recalcular, intentar reutilizar un análisis ya existente en la DB
+	fmt.Println("Analizando sentimiento... (revisando DB para reuse)")
+	collection := db.GetCollection("semantic_articles")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var existing SemanticArticle
+	err = collection.FindOne(ctx, bson.M{"content_hash": semantic.ContentHash}).Decode(&existing)
+	if err == nil && existing.SentimentAnalysis.Source == "gemini" {
+		// Reusar análisis hecho previamente con Gemini
+		semantic.SentimentAnalysis = existing.SentimentAnalysis
+		fmt.Printf("Reutilizado sentimiento desde DB (gemini): %s (score: %.2f)\n",
+			semantic.SentimentAnalysis.OverallSentiment,
+			semantic.SentimentAnalysis.SentimentScore)
 	} else {
-		semantic.SentimentAnalysis = sentimentAnalysis
-		fmt.Printf("Sentimiento: %s (score: %.2f)\n",
-			sentimentAnalysis.OverallSentiment,
-			sentimentAnalysis.SentimentScore)
+		sentimentAnalysis, err := AnalyzeSentiment(article)
+		if err != nil {
+			fmt.Printf("Error en análisis de sentimiento: %v\n", err)
+		} else {
+			semantic.SentimentAnalysis = sentimentAnalysis
+			fmt.Printf("Sentimiento: %s (score: %.2f)\n",
+				sentimentAnalysis.OverallSentiment,
+				sentimentAnalysis.SentimentScore)
+		}
 	}
 
 	return semantic, nil
@@ -618,7 +636,7 @@ func ExtractAllSemanticInfo() (int, int, error) {
 			fmt.Printf("Procesados %d artículos...\n", processed)
 		}
 
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(2000 * time.Millisecond)
 	}
 
 	if err := cursor.Err(); err != nil {
