@@ -1,0 +1,129 @@
+package main
+
+import (
+	"context"
+	"crawler/db"
+	"crawler/internal/api"
+	"crawler/internal/api/handlers"
+	"crawler/internal/config"
+	"crawler/internal/repository/mongo"
+	"crawler/internal/service/cleaner"
+	"crawler/internal/service/crawler"
+	"crawler/internal/service/impact"
+	"crawler/internal/service/semantic"
+	"crawler/internal/service/sentiment"
+	"crawler/pkg/ai"
+	"crawler/pkg/logger"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+func main() {
+	// 1. Cargar configuración
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal("Error cargando configuración:", err)
+	}
+
+	// 2. Inicializar logger
+	loggerInstance := logger.New(cfg.LogLevel)
+
+	// 3. Conectar a MongoDB
+	dbClient, err := db.Connect(cfg.Database.URI)
+	if err != nil {
+		log.Fatal("Error conectando a DB:", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := dbClient.Disconnect(ctx); err != nil {
+			log.Printf("Error desconectando de DB: %v", err)
+		}
+	}()
+
+	// 4. Crear repositorios
+	articleRepo := mongo.NewArticleRepository(dbClient, cfg.Database.Database)
+	cleanedArticleRepo := mongo.NewCleanedArticleRepository(dbClient, cfg.Database.Database)
+	semanticArticleRepo := mongo.NewSemanticArticleRepository(dbClient, cfg.Database.Database)
+
+	// 5. Inicializar cliente AI
+	aiClient, err := ai.NewGeminiClient(cfg.AI.APIKey, cfg.AI.Model, cfg.AI.Timeout)
+	if err != nil {
+		log.Fatal("Error inicializando cliente AI:", err)
+	}
+	defer aiClient.Close()
+
+	// 6. Crear servicios
+	crawlerService := crawler.NewCrawlerService(
+		articleRepo,
+		loggerInstance,
+		crawler.CrawlerConfig{
+			UserAgent:      cfg.Crawler.UserAgent,
+			MaxParallel:    cfg.Crawler.MaxParallel,
+			Delay:          cfg.Crawler.Delay,
+			MaxArticles:    cfg.Crawler.MaxArticles,
+			Timeout:        cfg.Crawler.Timeout,
+			AllowedDomains: cfg.Crawler.AllowedDomains,
+		},
+	)
+
+	cleanerService := cleaner.NewCleanerService(
+		articleRepo,
+		cleanedArticleRepo,
+		loggerInstance,
+	)
+
+	semanticService := semantic.NewSemanticService(
+		cleanedArticleRepo,
+		semanticArticleRepo,
+		aiClient,
+		loggerInstance,
+	)
+
+	sentimentService := sentiment.NewSentimentService(
+		semanticArticleRepo,
+		loggerInstance,
+	)
+
+	impactService := impact.NewImpactService(
+		semanticArticleRepo,
+		loggerInstance,
+	)
+
+	// 7. Crear handlers
+	crawlerHandler := handlers.NewCrawlerHandler(crawlerService, loggerInstance)
+	cleanHandler := handlers.NewCleanHandler(cleanerService, loggerInstance)
+	semanticHandler := handlers.NewSemanticHandler(semanticService, impactService, cleanedArticleRepo, semanticArticleRepo, loggerInstance)
+	sentimentHandler := handlers.NewSentimentHandler(sentimentService, semanticArticleRepo, loggerInstance)
+	impactHandler := handlers.NewImpactHandler(impactService, semanticArticleRepo, loggerInstance)
+	healthHandler := handlers.NewHealthHandler()
+
+	// 8. Configurar rutas
+	router := gin.Default()
+	api.SetupRoutes(
+		router,
+		crawlerHandler,
+		cleanHandler,
+		semanticHandler,
+		sentimentHandler,
+		impactHandler,
+		healthHandler,
+	)
+
+	// 9. Servir archivos estáticos del frontend
+	router.Static("/dashboard", "./frontend")
+	router.GET("/dashboard", func(c *gin.Context) {
+		c.File("./frontend/index.html")
+	})
+
+	// 10. Iniciar servidor
+	address := cfg.Server.Address()
+	fmt.Printf("Iniciando servidor en http://%s\n", address)
+	fmt.Println("Para ver los endpoints disponibles, visita: http://" + address)
+	if err := router.Run(address); err != nil {
+		log.Fatal("Error iniciando servidor:", err)
+	}
+}

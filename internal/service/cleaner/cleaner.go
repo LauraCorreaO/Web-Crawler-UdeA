@@ -1,8 +1,9 @@
-package sites
+package cleaner
 
 import (
 	"context"
-	"crawler/db"
+	"crawler/internal/domain"
+	"crawler/internal/repository"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -11,71 +12,167 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
-type CleanedArticle struct {
-	Title          string    `bson:"title"`
-	Text           string    `bson:"text"`
-	Date           string    `bson:"date"`
-	DateNormalized time.Time `bson:"date_normalized"`
-	URL            string    `bson:"url"`
-	Source         string    `bson:"source"`
-	Language       string    `bson:"language"`
-	ContentHash    string    `bson:"content_hash"`
-	CleanedAt      time.Time `bson:"cleaned_at"`
+// CleanerService maneja la lógica de limpieza de artículos
+type CleanerService struct {
+	articleRepo        repository.ArticleRepository
+	cleanedArticleRepo repository.CleanedArticleRepository
+	logger             Logger
 }
 
-func CleanArticle(article Article) (CleanedArticle, error) {
-	cleaned := CleanedArticle{
+// Logger interface para logging
+type Logger interface {
+	Info(msg string, args ...interface{})
+	Error(msg string, err error, args ...interface{})
+	Debug(msg string, args ...interface{})
+}
+
+// CleanResult contiene el resultado de un proceso de limpieza
+type CleanResult struct {
+	TotalProcessed int
+	TotalCleaned   int
+	Duplicates     int
+	Errors         []error
+	Duration       time.Duration
+}
+
+// NewCleanerService crea una nueva instancia del servicio de limpieza
+func NewCleanerService(
+	articleRepo repository.ArticleRepository,
+	cleanedArticleRepo repository.CleanedArticleRepository,
+	logger Logger,
+) *CleanerService {
+	return &CleanerService{
+		articleRepo:        articleRepo,
+		cleanedArticleRepo: cleanedArticleRepo,
+		logger:             logger,
+	}
+}
+
+// CleanArticle limpia un artículo individual
+func (s *CleanerService) CleanArticle(ctx context.Context, article *domain.Article) (*domain.CleanedArticle, error) {
+	if article == nil {
+		return nil, fmt.Errorf("artículo no puede ser nil")
+	}
+	
+	cleaned := &domain.CleanedArticle{
 		Date:      article.Date,
 		URL:       article.URL,
 		Source:    article.Source,
 		CleanedAt: time.Now(),
 		Language:  "unknown",
 	}
-
-	cleaned.Title = cleanText(article.Title)
-
-	cleaned.Text = cleanText(article.Text)
-
-	cleaned.DateNormalized = normalizeDate(article.Date)
-
-	cleaned.Language = detectLanguage(cleaned.Title + " " + cleaned.Text)
-
-	cleaned.ContentHash = generateContentHash(article.URL)
-
+	
+	// Limpiar título y texto
+	cleaned.Title = s.cleanText(article.Title)
+	cleaned.Text = s.cleanText(article.Text)
+	
+	// Normalizar fecha
+	cleaned.DateNormalized = s.normalizeDate(article.Date)
+	
+	// Detectar idioma
+	cleaned.Language = s.detectLanguage(cleaned.Title + " " + cleaned.Text)
+	
+	// Generar hash de contenido
+	cleaned.ContentHash = s.generateContentHash(article.URL, cleaned.Title, cleaned.Text)
+	
+	if !cleaned.IsValid() {
+		return nil, fmt.Errorf("artículo limpiado no es válido")
+	}
+	
 	return cleaned, nil
 }
 
-func cleanText(text string) string {
+// CleanAllArticles procesa y limpia todos los artículos de la colección original
+func (s *CleanerService) CleanAllArticles(ctx context.Context) (*CleanResult, error) {
+	startTime := time.Now()
+	result := &CleanResult{
+		Errors: []error{},
+	}
+	
+	// Obtener todos los artículos
+	articles, err := s.articleRepo.GetAll(ctx, 10000, 0)
+	if err != nil {
+		return nil, fmt.Errorf("error obteniendo artículos: %w", err)
+	}
+	
+	s.logger.Info("Iniciando limpieza de artículos", "total", len(articles))
+	
+	for _, article := range articles {
+		result.TotalProcessed++
+		
+		// Limpiar artículo
+		cleaned, err := s.CleanArticle(ctx, article)
+		if err != nil {
+			s.logger.Error("Error limpiando artículo", err, "url", article.URL)
+			result.Errors = append(result.Errors, fmt.Errorf("error limpiando %s: %w", article.URL, err))
+			continue
+		}
+		
+		// Verificar si ya existe
+		exists, err := s.cleanedArticleRepo.ExistsByHash(ctx, cleaned.ContentHash)
+		if err != nil {
+			s.logger.Error("Error verificando duplicado", err, "hash", cleaned.ContentHash)
+			result.Errors = append(result.Errors, fmt.Errorf("error verificando duplicado: %w", err))
+			continue
+		}
+		
+		if exists {
+			result.Duplicates++
+			s.logger.Debug("Artículo duplicado omitido", "hash", cleaned.ContentHash)
+			continue
+		}
+		
+		// Guardar artículo limpiado
+		if err := s.cleanedArticleRepo.Save(ctx, cleaned); err != nil {
+			s.logger.Error("Error guardando artículo limpiado", err, "url", cleaned.URL)
+			result.Errors = append(result.Errors, fmt.Errorf("error guardando %s: %w", cleaned.URL, err))
+			continue
+		}
+		
+		result.TotalCleaned++
+		
+		if result.TotalCleaned%10 == 0 {
+			s.logger.Info("Progreso de limpieza",
+				"processed", result.TotalProcessed,
+				"cleaned", result.TotalCleaned,
+				"duplicates", result.Duplicates)
+		}
+	}
+	
+	result.Duration = time.Since(startTime)
+	s.logger.Info("Limpieza completada",
+		"processed", result.TotalProcessed,
+		"cleaned", result.TotalCleaned,
+		"duplicates", result.Duplicates,
+		"errors", len(result.Errors),
+		"duration", result.Duration)
+	
+	return result, nil
+}
+
+// cleanText aplica todas las transformaciones de limpieza al texto
+func (s *CleanerService) cleanText(text string) string {
 	if text == "" {
 		return ""
 	}
-
-	text = normalizeUTF8(text)
-
-	text = removeHTMLTags(text)
-
-	text = removeURLs(text)
-
-	text = removeSocialMediaMentions(text)
-
-	text = removeAdText(text)
-
-	text = removeControlCharacters(text)
-	text = normalizeWhitespace(text)
-
-	text = normalizeLineBreaks(text)
-
+	
+	text = s.normalizeUTF8(text)
+	text = s.removeHTMLTags(text)
+	text = s.removeURLs(text)
+	text = s.removeSocialMediaMentions(text)
+	text = s.removeAdText(text)
+	text = s.removeControlCharacters(text)
+	text = s.normalizeWhitespace(text)
+	text = s.normalizeLineBreaks(text)
+	
 	return strings.TrimSpace(text)
 }
 
-func normalizeUTF8(text string) string {
+// normalizeUTF8 normaliza caracteres UTF-8 inválidos
+func (s *CleanerService) normalizeUTF8(text string) string {
 	if !utf8.ValidString(text) {
-
 		var result strings.Builder
 		for _, r := range text {
 			if r == utf8.RuneError {
@@ -86,7 +183,7 @@ func normalizeUTF8(text string) string {
 		}
 		text = result.String()
 	}
-
+	
 	var normalized strings.Builder
 	for _, r := range text {
 		if unicode.IsSpace(r) {
@@ -94,28 +191,30 @@ func normalizeUTF8(text string) string {
 		} else if unicode.IsPrint(r) {
 			normalized.WriteRune(r)
 		}
-
 	}
-
+	
 	return normalized.String()
 }
 
-func removeHTMLTags(text string) string {
+// removeHTMLTags elimina todas las etiquetas HTML
+func (s *CleanerService) removeHTMLTags(text string) string {
 	htmlTagRegex := regexp.MustCompile(`<[^>]*>`)
 	return htmlTagRegex.ReplaceAllString(text, "")
 }
 
-func removeURLs(text string) string {
+// removeURLs elimina URLs del texto
+func (s *CleanerService) removeURLs(text string) string {
 	urlRegex := regexp.MustCompile(`https?://[^\s]+`)
 	text = urlRegex.ReplaceAllString(text, "")
-
+	
 	urlRegex2 := regexp.MustCompile(`www\.[^\s]+`)
 	text = urlRegex2.ReplaceAllString(text, "")
-
+	
 	return text
 }
 
-func removeSocialMediaMentions(text string) string {
+// removeSocialMediaMentions elimina menciones de redes sociales
+func (s *CleanerService) removeSocialMediaMentions(text string) string {
 	socialPatterns := []string{
 		"Facebook", "facebook", "@facebook",
 		"Twitter", "twitter", "@twitter",
@@ -131,60 +230,48 @@ func removeSocialMediaMentions(text string) string {
 		"Me gusta", "me gusta",
 		"Compartir", "compartir",
 	}
-
+	
 	for _, pattern := range socialPatterns {
 		text = strings.ReplaceAll(text, pattern, "")
 	}
-
+	
 	// Remover menciones de usuario (ej: @usuario)
 	mentionRegex := regexp.MustCompile(`@\w+`)
 	text = mentionRegex.ReplaceAllString(text, "")
-
+	
 	// Remover hashtags
 	hashtagRegex := regexp.MustCompile(`#\w+`)
 	text = hashtagRegex.ReplaceAllString(text, "")
-
+	
 	return text
 }
 
 // removeAdText elimina texto común de anuncios y publicidad
-func removeAdText(text string) string {
+func (s *CleanerService) removeAdText(text string) string {
 	adPatterns := []string{
-		"Publicidad",
-		"publicidad",
-		"Anuncio",
-		"anuncio",
-		"Patrocinado",
-		"patrocinado",
-		"Suscríbete",
-		"suscríbete",
-		"Suscripción",
-		"suscripción",
-		"Regístrate",
-		"regístrate",
-		"Lee más",
-		"lee más",
-		"Leer más",
-		"leer más",
-		"Continuar leyendo",
-		"continuar leyendo",
-		"Ver más",
-		"ver más",
-		"Haz clic aquí",
-		"haz clic aquí",
-		"Click aquí",
-		"click aquí",
+		"Publicidad", "publicidad",
+		"Anuncio", "anuncio",
+		"Patrocinado", "patrocinado",
+		"Suscríbete", "suscríbete",
+		"Suscripción", "suscripción",
+		"Regístrate", "regístrate",
+		"Lee más", "lee más",
+		"Leer más", "leer más",
+		"Continuar leyendo", "continuar leyendo",
+		"Ver más", "ver más",
+		"Haz clic aquí", "haz clic aquí",
+		"Click aquí", "click aquí",
 	}
-
+	
 	for _, pattern := range adPatterns {
 		text = strings.ReplaceAll(text, pattern, "")
 	}
-
+	
 	return text
 }
 
 // removeControlCharacters elimina caracteres de control
-func removeControlCharacters(text string) string {
+func (s *CleanerService) removeControlCharacters(text string) string {
 	var result strings.Builder
 	for _, r := range text {
 		if unicode.IsPrint(r) || unicode.IsSpace(r) {
@@ -195,25 +282,24 @@ func removeControlCharacters(text string) string {
 }
 
 // normalizeWhitespace normaliza espacios múltiples a uno solo
-func normalizeWhitespace(text string) string {
+func (s *CleanerService) normalizeWhitespace(text string) string {
 	spaceRegex := regexp.MustCompile(`\s+`)
 	return spaceRegex.ReplaceAllString(text, " ")
 }
 
 // normalizeLineBreaks normaliza saltos de línea excesivos
-func normalizeLineBreaks(text string) string {
+func (s *CleanerService) normalizeLineBreaks(text string) string {
 	// Remover más de 2 saltos de línea consecutivos
 	lineBreakRegex := regexp.MustCompile(`\n\s*\n\s*\n+`)
-	text = lineBreakRegex.ReplaceAllString(text, "\n\n")
-	return text
+	return lineBreakRegex.ReplaceAllString(text, "\n\n")
 }
 
 // normalizeDate parsea y normaliza la fecha a formato ISO 8601
-func normalizeDate(dateStr string) time.Time {
+func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 	if dateStr == "" {
 		return time.Now()
 	}
-
+	
 	// Lista de formatos de fecha comunes en periódicos colombianos
 	dateFormats := []string{
 		time.RFC3339,           // "2006-01-02T15:04:05Z07:00"
@@ -232,36 +318,27 @@ func normalizeDate(dateStr string) time.Time {
 		"02 ene 2006",          // Mes abreviado
 		"02 ene. 2006",         // Mes abreviado con punto
 	}
-
+	
 	// Intentar parsear con cada formato
 	for _, format := range dateFormats {
 		if t, err := time.Parse(format, dateStr); err == nil {
 			return t
 		}
 	}
-
+	
 	// Si tiene formato "DD de MMMM de YYYY" más específico
 	spanishMonthRegex := regexp.MustCompile(`(\d{1,2})\s+de\s+(\w+)\s+de\s+(\d{4})`)
 	if matches := spanishMonthRegex.FindStringSubmatch(dateStr); len(matches) == 4 {
 		day := matches[1]
 		monthStr := strings.ToLower(matches[2])
 		year := matches[3]
-
+		
 		months := map[string]string{
-			"enero":      "01",
-			"febrero":    "02",
-			"marzo":      "03",
-			"abril":      "04",
-			"mayo":       "05",
-			"junio":      "06",
-			"julio":      "07",
-			"agosto":     "08",
-			"septiembre": "09",
-			"octubre":    "10",
-			"noviembre":  "11",
-			"diciembre":  "12",
+			"enero": "01", "febrero": "02", "marzo": "03", "abril": "04",
+			"mayo": "05", "junio": "06", "julio": "07", "agosto": "08",
+			"septiembre": "09", "octubre": "10", "noviembre": "11", "diciembre": "12",
 		}
-
+		
 		if month, ok := months[monthStr]; ok {
 			dateStr := fmt.Sprintf("%s-%s-%s", year, month, day)
 			if len(day) == 1 {
@@ -272,19 +349,19 @@ func normalizeDate(dateStr string) time.Time {
 			}
 		}
 	}
-
+	
 	// Si no se puede parsear, retornar fecha actual
 	return time.Now()
 }
 
 // detectLanguage detecta el idioma del texto basado en palabras comunes
-func detectLanguage(text string) string {
+func (s *CleanerService) detectLanguage(text string) string {
 	text = strings.ToLower(text)
-
+	
 	spanishWords := []string{
 		"el", "la", "los", "las", "de", "del", "que", "y", "en", "un", "una", "es", "son",
 		"con", "por", "para", "como", "más", "muy", "también", "pero", "o", "si", "no",
-		"fue", "son", "han", "ser", "tener", "hacer", "estar", "poder", "decir", "ir",
+		"fue", "han", "ser", "tener", "hacer", "estar", "poder", "decir", "ir",
 		"ver", "dar", "saber", "querer", "llegar", "pasar", "deber", "poner", "parecer",
 		"quedar", "hablar", "llevar", "dejar", "seguir", "encontrar", "llamar", "venir",
 		"pensar", "salir", "volver", "tomar", "conocer", "vivir", "sentir", "tratar",
@@ -301,7 +378,7 @@ func detectLanguage(text string) string {
 		"defender", "proponer", "demostrar", "faltar", "actuar", "lograr", "comprar",
 		"recoger", "empezar", "repetir", "arreglar", "firmar", "intentar", "observar",
 	}
-
+	
 	englishWords := []string{
 		"the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not",
 		"on", "with", "he", "as", "you", "do", "at", "this", "but", "his", "by", "from",
@@ -315,10 +392,10 @@ func detectLanguage(text string) string {
 		"us", "is", "are", "was", "were", "been", "being", "has", "had", "does", "did",
 		"doing", "shall", "should", "will", "would", "may", "might", "must", "can", "could",
 	}
-
+	
 	spanishCount := 0
 	englishCount := 0
-
+	
 	words := strings.Fields(text)
 	for _, word := range words {
 		for _, sw := range spanishWords {
@@ -334,107 +411,21 @@ func detectLanguage(text string) string {
 			}
 		}
 	}
-
+	
 	if spanishCount > 5 && spanishCount > englishCount*2 {
 		return "es"
 	}
 	if englishCount > 5 && englishCount > spanishCount*2 {
 		return "en"
 	}
-
-	return "es"
+	
+	return "es" // Default a español
 }
 
-func generateContentHash(url string) string {
-	hash := sha256.Sum256([]byte(url))
+// generateContentHash genera un hash único basado en el contenido
+func (s *CleanerService) generateContentHash(url, title, text string) string {
+	content := fmt.Sprintf("%s|%s|%s", url, title, text)
+	hash := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(hash[:])
 }
 
-func isDuplicate(contentHash string) (bool, error) {
-	collection := db.GetCollection("raw_articles")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	var result CleanedArticle
-	err := collection.FindOne(ctx, bson.M{"content_hash": contentHash}).Decode(&result)
-
-	if err == mongo.ErrNoDocuments {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
-}
-
-func SaveCleanedArticle(article CleanedArticle) error {
-	isDup, err := isDuplicate(article.ContentHash)
-	if err != nil {
-		return fmt.Errorf("error verificando duplicados: %w", err)
-	}
-	if isDup {
-		return fmt.Errorf("artículo duplicado (hash: %s)", article.ContentHash)
-	}
-
-	collection := db.GetCollection("raw_articles")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	_, err = collection.InsertOne(ctx, article)
-	if err != nil {
-		return fmt.Errorf("error guardando artículo limpiado: %w", err)
-	}
-
-	return nil
-}
-
-func CleanAllArticles() (int, int, error) {
-	collection := db.GetCollection("articles")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-
-	cursor, err := collection.Find(ctx, bson.M{})
-	if err != nil {
-		return 0, 0, fmt.Errorf("error obteniendo artículos: %w", err)
-	}
-	defer cursor.Close(ctx)
-
-	cleaned := 0
-	duplicates := 0
-	errors := 0
-
-	for cursor.Next(ctx) {
-		var article Article
-		if err := cursor.Decode(&article); err != nil {
-			fmt.Printf("Error decodificando artículo: %v\n", err)
-			errors++
-			continue
-		}
-
-		cleanedArticle, err := CleanArticle(article)
-		if err != nil {
-			fmt.Printf("Error limpiando artículo: %v\n", err)
-			errors++
-			continue
-		}
-
-		err = SaveCleanedArticle(cleanedArticle)
-		if err != nil {
-			if strings.Contains(err.Error(), "duplicado") {
-				duplicates++
-			} else {
-				fmt.Printf("Error guardando artículo limpio: %v\n", err)
-				errors++
-			}
-		} else {
-			cleaned++
-		}
-	}
-
-	if err := cursor.Err(); err != nil {
-		return cleaned, duplicates, fmt.Errorf("error iterando artículos: %w", err)
-	}
-
-	return cleaned, duplicates, nil
-}

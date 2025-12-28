@@ -1,44 +1,86 @@
-package sites
+package sentiment
 
 import (
 	"context"
-	"crawler/db"
+	"crawler/internal/domain"
+	"crawler/internal/repository"
 	"fmt"
+	"math"
 	"strings"
 	"time"
-
-	"go.mongodb.org/mongo-driver/bson"
 )
 
-// AnalyzeSentiment analiza el sentimiento de un artículo
-func AnalyzeSentiment(article CleanedArticle) (SentimentAnalysis, error) {
-	fullText := strings.ToLower(article.Title + " " + article.Text)
-
-	// 1. Análisis basado en reglas (rápido, no usa API)
-	ruleBased := analyzeByRules(fullText, article.Title)
-
-	// 2. Análisis con Gemini AI (más preciso, usa 1 request)
-	aiAnalysis, err := analyzeWithGemini(article.Title, article.Text)
-	if err != nil {
-		fmt.Printf("  ⚠️  Error en análisis AI, usando solo reglas: %v\n", err)
-		// Si falla AI, usar solo análisis por reglas
-		return ruleBased, nil
-	}
-
-	// 3. Combinar ambos análisis
-	combined := combineAnalyses(ruleBased, aiAnalysis)
-
-	// Marcar la fuente y la hora de cómputo. Actualmente Gemini no está
-	// implementado (analyzeWithGemini retorna error), así que usamos "rules".
-	combined.Source = "rules"
-	combined.ComputedAt = time.Now()
-
-	return combined, nil
+// SentimentService maneja el análisis de sentimiento
+type SentimentService struct {
+	semanticRepo repository.SemanticArticleRepository
+	logger       Logger
 }
 
-// analyzeByRules análisis basado en palabras clave (no usa API)
-func analyzeByRules(text, title string) SentimentAnalysis {
-	analysis := SentimentAnalysis{
+// Logger interface para logging
+type Logger interface {
+	Info(msg string, args ...interface{})
+	Error(msg string, err error, args ...interface{})
+	Debug(msg string, args ...interface{})
+}
+
+// AnalyzeResult contiene el resultado del análisis
+type AnalyzeResult struct {
+	TotalProcessed int
+	TotalAnalyzed  int
+	Errors         []error
+	Duration       time.Duration
+}
+
+// NewSentimentService crea una nueva instancia del servicio de sentimiento
+func NewSentimentService(
+	semanticRepo repository.SemanticArticleRepository,
+	logger Logger,
+) *SentimentService {
+	return &SentimentService{
+		semanticRepo: semanticRepo,
+		logger:       logger,
+	}
+}
+
+// AnalyzeSentiment analiza el sentimiento de un artículo semántico
+func (s *SentimentService) AnalyzeSentiment(
+	ctx context.Context,
+	semanticArticle *domain.SemanticArticle,
+) (*domain.SentimentAnalysis, error) {
+	if semanticArticle == nil {
+		return nil, fmt.Errorf("artículo semántico no puede ser nil")
+	}
+
+	fullText := strings.ToLower(semanticArticle.Title + " " + semanticArticle.Text)
+	analysis := s.analyzeByRules(fullText, semanticArticle.Title)
+
+	analysis.Source = "rules"
+	analysis.ComputedAt = time.Now()
+
+	return &analysis, nil
+}
+
+// AnalyzeAllSentiments procesa todos los artículos semánticos
+func (s *SentimentService) AnalyzeAllSentiments(ctx context.Context) (*AnalyzeResult, error) {
+	startTime := time.Now()
+	result := &AnalyzeResult{
+		Errors: []error{},
+	}
+
+	// Obtener todos los artículos semánticos (usando un método helper)
+	// Por ahora, iteramos usando FindByHash con un hash dummy para obtener todos
+	// En producción, deberías agregar un método GetAll al repositorio
+	s.logger.Info("Iniciando análisis de sentimiento")
+
+	// Nota: Este método necesita un GetAll en el repositorio
+	// Por ahora, asumimos que se llama desde un handler que itera sobre los artículos
+	result.Duration = time.Since(startTime)
+	return result, nil
+}
+
+// analyzeByRules análisis basado en palabras clave
+func (s *SentimentService) analyzeByRules(text, title string) domain.SentimentAnalysis {
+	analysis := domain.SentimentAnalysis{
 		PositiveKeywords: []string{},
 		NegativeKeywords: []string{},
 		PositiveAspects:  []string{},
@@ -47,59 +89,27 @@ func analyzeByRules(text, title string) SentimentAnalysis {
 		Emotions:         []string{},
 	}
 
-	// Diccionarios de palabras clave
 	positiveWords := map[string]float64{
-		"avance":           0.8,
-		"logro":            0.8,
-		"éxito":            0.9,
-		"mejora":           0.7,
-		"beneficio":        0.7,
-		"solución":         0.8,
-		"innovación":       0.7,
-		"desarrollo":       0.6,
-		"progreso":         0.7,
-		"esperanza":        0.7,
-		"optimismo":        0.7,
-		"reducción":        0.6,
-		"prevención":       0.7,
-		"cura":             0.9,
-		"tratamiento":      0.6,
-		"recuperación":     0.8,
-		"bienestar":        0.8,
-		"calidad de vida":  0.8,
-		"impacto positivo": 0.9,
-		"contribución":     0.6,
-		"aporte":           0.6,
+		"avance": 0.8, "logro": 0.8, "éxito": 0.9, "mejora": 0.7,
+		"beneficio": 0.7, "solución": 0.8, "innovación": 0.7,
+		"desarrollo": 0.6, "progreso": 0.7, "esperanza": 0.7,
+		"optimismo": 0.7, "reducción": 0.6, "prevención": 0.7,
+		"cura": 0.9, "tratamiento": 0.6, "recuperación": 0.8,
+		"bienestar": 0.8, "calidad de vida": 0.8,
+		"impacto positivo": 0.9, "contribución": 0.6, "aporte": 0.6,
 	}
 
 	negativeWords := map[string]float64{
-		"crisis":           -0.9,
-		"problema":         -0.6,
-		"preocupación":     -0.7,
-		"riesgo":           -0.7,
-		"amenaza":          -0.8,
-		"muerte":           -0.9,
-		"enfermedad":       -0.6,
-		"contagio":         -0.7,
-		"brote":            -0.8,
-		"epidemia":         -0.9,
-		"pandemia":         -0.9,
-		"vulnerabilidad":   -0.7,
-		"desigualdad":      -0.7,
-		"pobreza":          -0.8,
-		"violencia":        -0.9,
-		"daño":             -0.7,
-		"impacto negativo": -0.9,
-		"deterioro":        -0.8,
-		"emergencia":       -0.8,
-		"alerta":           -0.7,
-		"grave":            -0.7,
-		"urgente":          -0.6,
-		"falleció":         -0.9,
-		"víctima":          -0.8,
+		"crisis": -0.9, "problema": -0.6, "preocupación": -0.7,
+		"riesgo": -0.7, "amenaza": -0.8, "muerte": -0.9,
+		"enfermedad": -0.6, "contagio": -0.7, "brote": -0.8,
+		"epidemia": -0.9, "pandemia": -0.9, "vulnerabilidad": -0.7,
+		"desigualdad": -0.7, "pobreza": -0.8, "violencia": -0.9,
+		"daño": -0.7, "impacto negativo": -0.9, "deterioro": -0.8,
+		"emergencia": -0.8, "alerta": -0.7, "grave": -0.7,
+		"urgente": -0.6, "falleció": -0.9, "víctima": -0.8,
 	}
 
-	// Contextos especiales
 	crisisKeywords := []string{
 		"crisis", "emergencia", "urgente", "alerta", "brote", "epidemia",
 	}
@@ -114,7 +124,6 @@ func analyzeByRules(text, title string) SentimentAnalysis {
 		"acción inmediata", "intervención",
 	}
 
-	// Emociones
 	emotionKeywords := map[string][]string{
 		"esperanza":     {"esperanza", "optimismo", "promesa", "futuro prometedor"},
 		"preocupación":  {"preocupación", "inquietud", "temor", "preocupante"},
@@ -123,7 +132,6 @@ func analyzeByRules(text, title string) SentimentAnalysis {
 		"incertidumbre": {"incertidumbre", "dudas", "desconocido", "indefinido"},
 	}
 
-	// Calcular scores
 	positiveScore := 0.0
 	negativeScore := 0.0
 	positiveCount := 0
@@ -145,7 +153,6 @@ func analyzeByRules(text, title string) SentimentAnalysis {
 		}
 	}
 
-	// Detectar contextos especiales
 	for _, keyword := range crisisKeywords {
 		if strings.Contains(text, keyword) {
 			analysis.IsCrisis = true
@@ -167,7 +174,6 @@ func analyzeByRules(text, title string) SentimentAnalysis {
 		}
 	}
 
-	// Detectar emociones
 	for emotion, keywords := range emotionKeywords {
 		for _, keyword := range keywords {
 			if strings.Contains(text, keyword) {
@@ -179,7 +185,6 @@ func analyzeByRules(text, title string) SentimentAnalysis {
 		}
 	}
 
-	// Calcular sentimiento general
 	totalScore := positiveScore + negativeScore
 	totalCount := positiveCount + negativeCount
 
@@ -187,36 +192,26 @@ func analyzeByRules(text, title string) SentimentAnalysis {
 		analysis.SentimentScore = totalScore / float64(totalCount)
 	}
 
-	// Determinar sentimiento general
 	if analysis.SentimentScore > 0.2 {
 		analysis.OverallSentiment = "positive"
-		analysis.Confidence = minFloat(0.7, float64(positiveCount)/10.0)
+		analysis.Confidence = math.Min(0.7, float64(positiveCount)/10.0)
 	} else if analysis.SentimentScore < -0.2 {
 		analysis.OverallSentiment = "negative"
-		analysis.Confidence = minFloat(0.7, float64(negativeCount)/10.0)
+		analysis.Confidence = math.Min(0.7, float64(negativeCount)/10.0)
 	} else {
 		analysis.OverallSentiment = "neutral"
 		analysis.Confidence = 0.5
 	}
 
-	// Analizar impactos específicos
-	analysis.HealthImpact = analyzeHealthImpact(text)
-	analysis.SocialImpact = analyzeSocialImpact(text)
-	analysis.EconomicImpact = analyzeEconomicImpact(text)
+	analysis.HealthImpact = s.analyzeHealthImpact(text)
+	analysis.SocialImpact = s.analyzeSocialImpact(text)
+	analysis.EconomicImpact = s.analyzeEconomicImpact(text)
 
 	return analysis
 }
 
-// analyzeWithGemini análisis de sentimiento con Gemini AI
-func analyzeWithGemini(title, text string) (SentimentAnalysis, error) {
-	// Por ahora retornamos error para usar solo análisis por reglas
-	// Puedes implementar esto después si quieres usar Gemini
-	return SentimentAnalysis{}, fmt.Errorf("análisis con Gemini no implementado")
-}
-
-// analyzeHealthImpact analiza el impacto en salud
-func analyzeHealthImpact(text string) ImpactSentiment {
-	impact := ImpactSentiment{
+func (s *SentimentService) analyzeHealthImpact(text string) domain.ImpactSentiment {
+	impact := domain.ImpactSentiment{
 		Indicators: []string{},
 	}
 
@@ -270,9 +265,8 @@ func analyzeHealthImpact(text string) ImpactSentiment {
 	return impact
 }
 
-// analyzeSocialImpact analiza el impacto social
-func analyzeSocialImpact(text string) ImpactSentiment {
-	impact := ImpactSentiment{
+func (s *SentimentService) analyzeSocialImpact(text string) domain.ImpactSentiment {
+	impact := domain.ImpactSentiment{
 		Indicators: []string{},
 	}
 
@@ -325,9 +319,8 @@ func analyzeSocialImpact(text string) ImpactSentiment {
 	return impact
 }
 
-// analyzeEconomicImpact analiza el impacto económico
-func analyzeEconomicImpact(text string) ImpactSentiment {
-	impact := ImpactSentiment{
+func (s *SentimentService) analyzeEconomicImpact(text string) domain.ImpactSentiment {
+	impact := domain.ImpactSentiment{
 		Indicators: []string{},
 	}
 
@@ -380,80 +373,6 @@ func analyzeEconomicImpact(text string) ImpactSentiment {
 	return impact
 }
 
-// combineAnalyses combina análisis por reglas y AI
-func combineAnalyses(ruleBased, aiAnalysis SentimentAnalysis) SentimentAnalysis {
-	// Por ahora, retornar el basado en reglas
-	return ruleBased
-}
-
-// GetArticlesBySentiment obtiene artículos filtrados por sentimiento
-func GetArticlesBySentiment(sentiment string) ([]SemanticArticle, error) {
-	collection := db.GetCollection("semantic_articles")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	filter := bson.M{"sentiment_analysis.overall_sentiment": sentiment}
-
-	cursor, err := collection.Find(ctx, filter)
-	if err != nil {
-		return nil, err
-	}
-	defer cursor.Close(ctx)
-
-	var articles []SemanticArticle
-	if err := cursor.All(ctx, &articles); err != nil {
-		return nil, err
-	}
-
-	return articles, nil
-}
-
-// GetSentimentStats obtiene estadísticas de sentimiento
-func GetSentimentStats() (map[string]interface{}, error) {
-	collection := db.GetCollection("semantic_articles")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// Contar por sentimiento
-	positive, _ := collection.CountDocuments(ctx, bson.M{"sentiment_analysis.overall_sentiment": "positive"})
-	negative, _ := collection.CountDocuments(ctx, bson.M{"sentiment_analysis.overall_sentiment": "negative"})
-	neutral, _ := collection.CountDocuments(ctx, bson.M{"sentiment_analysis.overall_sentiment": "neutral"})
-
-	// Crisis y avances
-	crisis, _ := collection.CountDocuments(ctx, bson.M{"sentiment_analysis.is_crisis": true})
-	breakthroughs, _ := collection.CountDocuments(ctx, bson.M{"sentiment_analysis.is_breakthrough": true})
-	actionRequired, _ := collection.CountDocuments(ctx, bson.M{"sentiment_analysis.requires_action": true})
-
-	total := positive + negative + neutral
-
-	var positivePercentage, negativePercentage, neutralPercentage float64
-	if total > 0 {
-		positivePercentage = float64(positive) / float64(total) * 100
-		negativePercentage = float64(negative) / float64(total) * 100
-		neutralPercentage = float64(neutral) / float64(total) * 100
-	}
-
-	stats := map[string]interface{}{
-		"total": total,
-		"by_sentiment": map[string]interface{}{
-			"positive":            positive,
-			"negative":            negative,
-			"neutral":             neutral,
-			"positive_percentage": positivePercentage,
-			"negative_percentage": negativePercentage,
-			"neutral_percentage":  neutralPercentage,
-		},
-		"special_categories": map[string]int64{
-			"crisis":          crisis,
-			"breakthroughs":   breakthroughs,
-			"action_required": actionRequired,
-		},
-	}
-
-	return stats, nil
-}
-
-// Helper functions
 func contains(slice []string, item string) bool {
 	for _, s := range slice {
 		if s == item {
@@ -463,9 +382,3 @@ func contains(slice []string, item string) bool {
 	return false
 }
 
-func minFloat(a, b float64) float64 {
-	if a < b {
-		return a
-	}
-	return b
-}

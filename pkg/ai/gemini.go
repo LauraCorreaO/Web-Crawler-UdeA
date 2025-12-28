@@ -11,44 +11,54 @@ import (
 	"google.golang.org/api/option"
 )
 
-var (
-	geminiClient *genai.Client
-	modelName    = "gemini-2.0-flash-lite"
-)
+// GeminiClient implementa el cliente AI usando Gemini
+type GeminiClient struct {
+	client    *genai.Client
+	modelName string
+	timeout   time.Duration
+}
 
-func InitGemini(key string) error {
-	fmt.Printf("DEBUG: API Key recibida: '%s' (length: %d)\n", key[:10]+"...", len(key))
+// NewGeminiClient crea una nueva instancia del cliente Gemini
+func NewGeminiClient(apiKey string, modelName string, timeout time.Duration) (*GeminiClient, error) {
+	if apiKey == "" {
+		return nil, fmt.Errorf("API key no proporcionada")
+	}
+
 	ctx := context.Background()
-
-	if key == "" {
-		return fmt.Errorf("API key no proporcionada")
-	}
-
-	client, err := genai.NewClient(ctx, option.WithAPIKey(key))
+	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
 	if err != nil {
-		return fmt.Errorf("error inicializando cliente Gemini: %w", err)
+		return nil, fmt.Errorf("error inicializando cliente Gemini: %w", err)
 	}
 
-	geminiClient = client
+	if modelName == "" {
+		modelName = "gemini-2.0-flash-lite"
+	}
+
+	return &GeminiClient{
+		client:    client,
+		modelName: modelName,
+		timeout:   timeout,
+	}, nil
+}
+
+// Close cierra el cliente Gemini
+func (c *GeminiClient) Close() error {
+	if c.client != nil {
+		return c.client.Close()
+	}
 	return nil
 }
 
-func CloseGemini() {
-	if geminiClient != nil {
-		geminiClient.Close()
-	}
-}
-
-func ExtractResearchInfo(text string) (map[string]string, error) {
-	if geminiClient == nil {
+// ExtractResearchInfo extrae información de investigación de un texto
+func (c *GeminiClient) ExtractResearchInfo(text string) (map[string]string, error) {
+	if c.client == nil {
 		return nil, fmt.Errorf("cliente Gemini no inicializado")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()
 
-	model := geminiClient.GenerativeModel(modelName)
-
+	model := c.client.GenerativeModel(c.modelName)
 	prompt := buildResearchPrompt(text)
 
 	resp, err := model.GenerateContent(ctx, genai.Text(prompt))
@@ -71,6 +81,7 @@ func ExtractResearchInfo(text string) (map[string]string, error) {
 	return result, nil
 }
 
+// buildResearchPrompt construye el prompt para extraer información de investigación
 func buildResearchPrompt(text string) string {
 	if len(text) > 8000 {
 		text = text[:8000] + "..."
@@ -98,6 +109,7 @@ func buildResearchPrompt(text string) string {
 	return prompt
 }
 
+// ResearchResponse estructura para parsear la respuesta de Gemini
 type ResearchResponse struct {
 	StudyDescription string   `json:"study_description"`
 	Findings         []string `json:"findings"`
@@ -107,6 +119,7 @@ type ResearchResponse struct {
 	ResearchSummary  string   `json:"research_summary"`
 }
 
+// parseResearchResponse parsea la respuesta de Gemini
 func parseResearchResponse(responseText string) map[string]string {
 	result := make(map[string]string)
 
@@ -127,6 +140,7 @@ func parseResearchResponse(responseText string) map[string]string {
 		return result
 	}
 
+	// Fallback: extraer campos manualmente
 	result["raw_response"] = responseText
 	result["study_description"] = extractField(responseText, "study_description")
 	result["project"] = extractField(responseText, "project")
@@ -136,6 +150,7 @@ func parseResearchResponse(responseText string) map[string]string {
 	return result
 }
 
+// extractField extrae un campo específico del JSON
 func extractField(jsonText, field string) string {
 	fieldWithQuote := `"` + field + `"`
 	if !strings.Contains(jsonText, fieldWithQuote) {
@@ -183,3 +198,4 @@ func extractField(jsonText, field string) string {
 	result = strings.Trim(result, `"`)
 	return result
 }
+
