@@ -4,8 +4,10 @@ import (
 	"context"
 	"crawler/internal/repository"
 	"crawler/internal/service/impact"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,7 +17,7 @@ import (
 // ImpactHandler maneja las peticiones relacionadas con impact scores
 type ImpactHandler struct {
 	impactService *impact.ImpactService
-	semanticRepo  repository.SemanticArticleRepository
+	impactRepo    repository.ImpactScoreRepository
 	logger        Logger
 	mu            sync.Mutex
 	isCalculating bool
@@ -24,18 +26,25 @@ type ImpactHandler struct {
 // NewImpactHandler crea una nueva instancia del handler de impact
 func NewImpactHandler(
 	impactService *impact.ImpactService,
-	semanticRepo repository.SemanticArticleRepository,
+	impactRepo repository.ImpactScoreRepository,
 	logger Logger,
 ) *ImpactHandler {
 	return &ImpactHandler{
 		impactService: impactService,
-		semanticRepo:  semanticRepo,
+		impactRepo:    impactRepo,
 		logger:        logger,
 	}
 }
 
 // CalculateAllImpactScores calcula los impact scores de todos los artículos
 func (h *ImpactHandler) CalculateAllImpactScores(c *gin.Context) {
+	h.CalculateImpactScoresBySource(c)
+}
+
+// CalculateImpactScoresBySource calcula los impact scores de artículos filtrados por periódico
+func (h *ImpactHandler) CalculateImpactScoresBySource(c *gin.Context) {
+	source := strings.TrimSpace(c.Query("source"))
+
 	h.mu.Lock()
 	if h.isCalculating {
 		h.mu.Unlock()
@@ -54,60 +63,36 @@ func (h *ImpactHandler) CalculateAllImpactScores(c *gin.Context) {
 		h.mu.Unlock()
 	}()
 
+	message := "Iniciando cálculo de impact scores"
+	if source != "" {
+		message = fmt.Sprintf("Iniciando cálculo de impact scores de artículos de %s", source)
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "iniciado",
-		"message": "Iniciando cálculo de impact scores",
+		"message": message,
+		"source":  source,
 	})
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 
-		// Obtener artículos sin impact score calculado
-		// Usamos FindTopByImpact con un límite alto para obtener todos
-		articles, err := h.semanticRepo.FindTopByImpact(ctx, 10000, "total")
+		result, err := h.impactService.CalculateBySource(ctx, source)
 		if err != nil {
-			h.logger.Error("Error obteniendo artículos para calcular impact score", err)
+			h.logger.Error("Error durante el cálculo de impact scores", err, "source", source)
 			return
 		}
 
-		calculated := 0
-		errors := 0
-
-		for _, article := range articles {
-			// Solo calcular si no tiene impact score o está desactualizado
-			if article.ImpactScore.CalculatedAt.IsZero() {
-				impactScore, err := h.impactService.CalculateImpactScore(ctx, article)
-				if err != nil {
-					h.logger.Error("Error calculando impact score", err, "hash", article.ContentHash)
-					errors++
-					continue
-				}
-
-				// Actualizar el artículo con el impact score
-				if err := h.semanticRepo.UpdateImpactScore(ctx, article.ContentHash, *impactScore); err != nil {
-					h.logger.Error("Error actualizando impact score", err, "hash", article.ContentHash)
-					errors++
-					continue
-				}
-
-				calculated++
-				if calculated%10 == 0 {
-					h.logger.Info("Progreso de cálculo de impact scores",
-						"calculated", calculated,
-						"errors", errors)
-				}
-			}
-		}
-
 		h.logger.Info("Cálculo de impact scores completado",
-			"calculated", calculated,
-			"errors", errors,
-			"total", len(articles))
+			"source", source,
+			"processed", result.TotalProcessed,
+			"calculated", result.TotalCalculated,
+			"errors", len(result.Errors))
 	}()
 }
 
-// GetTopImpactArticles obtiene artículos con mayor impacto
+// GetTopImpactArticles obtiene impact scores con mayor impacto
 func (h *ImpactHandler) GetTopImpactArticles(c *gin.Context) {
 	limit := 10
 	if limitParam := c.Query("limit"); limitParam != "" {
@@ -124,7 +109,7 @@ func (h *ImpactHandler) GetTopImpactArticles(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	articles, err := h.semanticRepo.FindTopByImpact(ctx, limit, scoreType)
+	scores, err := h.impactRepo.FindTopByImpact(ctx, limit, scoreType)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"status":  "error",
@@ -136,8 +121,8 @@ func (h *ImpactHandler) GetTopImpactArticles(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":     "success",
 		"score_type": scoreType,
-		"count":      len(articles),
-		"data":       articles,
+		"count":      len(scores),
+		"data":       scores,
 	})
 }
 
@@ -146,7 +131,7 @@ func (h *ImpactHandler) GetImpactStats(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	stats, err := h.semanticRepo.GetImpactStats(ctx)
+	stats, err := h.impactRepo.GetImpactStats(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"status":  "error",

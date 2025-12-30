@@ -4,15 +4,15 @@ import "time"
 
 // SemanticArticle representa un artículo con información semántica extraída
 type SemanticArticle struct {
-	ID            string    `bson:"_id,omitempty" json:"id"`
-	Title         string    `bson:"title" json:"title"`
-	Text          string    `bson:"text" json:"text"`
-	Date          string    `bson:"date" json:"date"`
+	ID             string    `bson:"_id,omitempty" json:"id"`
+	Title          string    `bson:"title" json:"title"`
+	Text           string    `bson:"text" json:"text"`
+	Date           string    `bson:"date" json:"date"`
 	DateNormalized time.Time `bson:"date_normalized" json:"date_normalized"`
-	URL           string    `bson:"url" json:"url"`
-	Source        string    `bson:"source" json:"source"`
-	Language      string    `bson:"language" json:"language"`
-	ContentHash   string    `bson:"content_hash" json:"content_hash"`
+	URL            string    `bson:"url" json:"url"`
+	Source         string    `bson:"source" json:"source"`
+	Language       string    `bson:"language" json:"language"`
+	ContentHash    string    `bson:"content_hash" json:"content_hash"`
 
 	// Entidades extraídas
 	Researchers     []string `bson:"researchers" json:"researchers"`
@@ -30,11 +30,8 @@ type SemanticArticle struct {
 	// Información de investigación (de AI)
 	ResearchInfo ResearchInfo `bson:"research_info" json:"research_info"`
 
-	// Análisis de sentimiento (se agrega después)
-	SentimentAnalysis SentimentAnalysis `bson:"sentiment_analysis" json:"sentiment_analysis"`
-
-	// Impact Score (se agrega después)
-	ImpactScore ImpactScore `bson:"impact_score" json:"impact_score"`
+	// Nota: SentimentAnalysis e ImpactScore ahora están en colecciones separadas
+	// Se pueden obtener mediante los repositorios correspondientes usando content_hash
 
 	ExtractedAt time.Time `bson:"extracted_at" json:"extracted_at"`
 }
@@ -78,9 +75,9 @@ type SentimentAnalysis struct {
 	PositiveKeywords []string `bson:"positive_keywords" json:"positive_keywords"`
 	NegativeKeywords []string `bson:"negative_keywords" json:"negative_keywords"`
 
-	IsCrisis       bool   `bson:"is_crisis" json:"is_crisis"`
-	IsBreakthrough bool   `bson:"is_breakthrough" json:"is_breakthrough"`
-	RequiresAction bool   `bson:"requires_action" json:"requires_action"`
+	IsCrisis        bool   `bson:"is_crisis" json:"is_crisis"`
+	IsBreakthrough  bool   `bson:"is_breakthrough" json:"is_breakthrough"`
+	RequiresAction  bool   `bson:"requires_action" json:"requires_action"`
 	ToneDescription string `bson:"tone_description" json:"tone_description"`
 
 	Source     string    `bson:"source" json:"source"`
@@ -123,4 +120,3 @@ type ComponentScore struct {
 	Explanation string   `bson:"explanation" json:"explanation"`
 	Factors     []string `bson:"factors" json:"factors"`
 }
-

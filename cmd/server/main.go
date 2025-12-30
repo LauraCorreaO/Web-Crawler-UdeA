@@ -49,6 +49,10 @@ func main() {
 	cleanedArticleRepo := mongo.NewCleanedArticleRepository(dbClient, cfg.Database.Database)
 	semanticArticleRepo := mongo.NewSemanticArticleRepository(dbClient, cfg.Database.Database)
 
+	// Crear nuevos repositorios para sentiment e impact (deben crearse después de semanticArticleRepo)
+	sentimentAnalysisRepo := mongo.NewSentimentAnalysisRepository(dbClient, cfg.Database.Database, semanticArticleRepo)
+	impactScoreRepo := mongo.NewImpactScoreRepository(dbClient, cfg.Database.Database, semanticArticleRepo)
+
 	// 5. Inicializar cliente AI
 	aiClient, err := ai.NewGeminiClient(cfg.AI.APIKey, cfg.AI.Model, cfg.AI.Timeout)
 	if err != nil {
@@ -68,6 +72,7 @@ func main() {
 			Timeout:        cfg.Crawler.Timeout,
 			AllowedDomains: cfg.Crawler.AllowedDomains,
 		},
+		cfg.Browser,
 	)
 
 	cleanerService := cleaner.NewCleanerService(
@@ -85,20 +90,23 @@ func main() {
 
 	sentimentService := sentiment.NewSentimentService(
 		semanticArticleRepo,
+		sentimentAnalysisRepo,
 		loggerInstance,
 	)
 
 	impactService := impact.NewImpactService(
 		semanticArticleRepo,
+		sentimentAnalysisRepo,
+		impactScoreRepo,
 		loggerInstance,
 	)
 
 	// 7. Crear handlers
 	crawlerHandler := handlers.NewCrawlerHandler(crawlerService, loggerInstance)
 	cleanHandler := handlers.NewCleanHandler(cleanerService, loggerInstance)
-	semanticHandler := handlers.NewSemanticHandler(semanticService, impactService, cleanedArticleRepo, semanticArticleRepo, loggerInstance)
-	sentimentHandler := handlers.NewSentimentHandler(sentimentService, semanticArticleRepo, loggerInstance)
-	impactHandler := handlers.NewImpactHandler(impactService, semanticArticleRepo, loggerInstance)
+	semanticHandler := handlers.NewSemanticHandler(semanticService, impactService, cleanedArticleRepo, semanticArticleRepo, impactScoreRepo, loggerInstance)
+	sentimentHandler := handlers.NewSentimentHandler(sentimentService, sentimentAnalysisRepo, loggerInstance)
+	impactHandler := handlers.NewImpactHandler(impactService, impactScoreRepo, loggerInstance)
 	healthHandler := handlers.NewHealthHandler()
 
 	// 8. Configurar rutas

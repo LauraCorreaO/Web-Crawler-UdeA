@@ -1,0 +1,55 @@
+### Test Crawler Genérico - Infobae
+### Problema corregido: valid_sections estaba rechazando todas las URLs
+
+POST http://localhost:8080/crawl/generic
+Content-Type: application/json
+
+{
+  "keyword": "investigadores de la universidad de antioquia",
+  "max_articles": 50,
+  "profile": {
+    "name": "Infobae",
+    "allowed_domains": ["www.infobae.com", "infobae.com"],
+    "base_url": "https://www.infobae.com",
+    "search_url_template": "https://www.infobae.com/buscador/?query={keyword}",
+    "article_link_selectors": [
+      "#resultdata a[href]",
+      ".queryly_item_row a[href]"
+    ],
+    "title_selectors": [
+      ".article-header h1",
+      "h1",
+      "h1.titulo",
+      ".article-title"
+    ],
+    "date_selectors": [
+      "span.sharebar-article-date",
+      "time",
+      ".c-article__fecha",
+      "[datetime]"
+    ],
+    "body_selectors": [
+      "div.body-article",
+      ".body-article"
+    ],
+    "skip_patterns": [
+      "facebook",
+      "twitter",
+      "instagram",
+      "youtube",
+      "/buscador",
+      "/tag/",
+      "/tags/",
+      "mailto:",
+      "javascript:"
+    ],
+    "valid_sections": [],
+    "require_keyword_match": false,
+    "max_articles": 50,
+    "article_container": "body",
+    "max_pages": 10,
+    "requires_js": true,
+    "js_wait_time": 5
+  }
+}
+

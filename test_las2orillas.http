@@ -1,0 +1,70 @@
+### Test Crawler Genérico - Las2orillas
+### Nota: Usa Google Custom Search, puede requerir JavaScript
+
+POST http://localhost:8080/crawl/generic
+Content-Type: application/json
+
+{
+  "keyword": "universidad de antioquia",
+  "max_articles": 50,
+  "profile": {
+    "name": "Las2orillas",
+    "allowed_domains": [
+      "www.las2orillas.co",
+      "las2orillas.co"
+    ],
+    "base_url": "https://www.las2orillas.co",
+    "search_url_template": "https://www.las2orillas.co/search/?cx=partner-pub-5711534423631426%3A7235650997&ie=utf-8&cof=FORID%3A10&q={keyword}&submit=Buscar",
+    "article_link_selectors": [
+      "div.gsc-result a[href]",
+      ".gsc-result a",
+      "a.gs-title",
+      "article a[href]",
+      ".entry-title a",
+      "h2 a",
+      "h3 a"
+    ],
+    "title_selectors": [
+      "h1.entry-title",
+      "h1.post-title",
+      "h1",
+      ".entry-title",
+      "head title"
+    ],
+    "date_selectors": [
+      "time.entry-date",
+      "time[datetime]",
+      ".entry-date",
+      "time",
+      "meta[property='article:published_time']"
+    ],
+    "body_selectors": [
+      "div.entry-content p",
+      ".entry-content p",
+      "article p",
+      ".post-content p",
+      "div.content p",
+      ".article-content p"
+    ],
+    "skip_patterns": [
+      "facebook",
+      "twitter",
+      "instagram",
+      "youtube",
+      "/search",
+      "/tag/",
+      "/tags/",
+      "/author/",
+      "mailto:",
+      "javascript:"
+    ],
+    "valid_sections": [],
+    "require_keyword_match": false,
+    "max_articles": 50,
+    "article_container": "body",
+    "max_pages": 10,
+    "requires_js": true,
+    "js_wait_time": 5
+  }
+}
+

@@ -4,7 +4,9 @@ import (
 	"context"
 	"crawler/internal/repository"
 	"crawler/internal/service/sentiment"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 // SentimentHandler maneja las peticiones relacionadas con análisis de sentimiento
 type SentimentHandler struct {
 	sentimentService *sentiment.SentimentService
-	semanticRepo     repository.SemanticArticleRepository
+	sentimentRepo    repository.SentimentAnalysisRepository
 	logger           Logger
 	mu               sync.Mutex
 	isAnalyzing      bool
@@ -23,18 +25,25 @@ type SentimentHandler struct {
 // NewSentimentHandler crea una nueva instancia del handler de sentimiento
 func NewSentimentHandler(
 	sentimentService *sentiment.SentimentService,
-	semanticRepo repository.SemanticArticleRepository,
+	sentimentRepo repository.SentimentAnalysisRepository,
 	logger Logger,
 ) *SentimentHandler {
 	return &SentimentHandler{
 		sentimentService: sentimentService,
-		semanticRepo:     semanticRepo,
+		sentimentRepo:    sentimentRepo,
 		logger:           logger,
 	}
 }
 
 // AnalyzeAllSentiments inicia el análisis de sentimiento de todos los artículos
 func (h *SentimentHandler) AnalyzeAllSentiments(c *gin.Context) {
+	h.AnalyzeSentimentsBySource(c)
+}
+
+// AnalyzeSentimentsBySource inicia el análisis de sentimiento de artículos filtrados por periódico
+func (h *SentimentHandler) AnalyzeSentimentsBySource(c *gin.Context) {
+	source := strings.TrimSpace(c.Query("source"))
+
 	h.mu.Lock()
 	if h.isAnalyzing {
 		h.mu.Unlock()
@@ -53,22 +62,29 @@ func (h *SentimentHandler) AnalyzeAllSentiments(c *gin.Context) {
 		h.mu.Unlock()
 	}()
 
+	message := "Iniciando análisis de sentimiento de artículos"
+	if source != "" {
+		message = fmt.Sprintf("Iniciando análisis de sentimiento de artículos de %s", source)
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "iniciado",
-		"message": "Iniciando análisis de sentimiento de artículos",
+		"message": message,
+		"source":  source,
 	})
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 
-		result, err := h.sentimentService.AnalyzeAllSentiments(ctx)
+		result, err := h.sentimentService.AnalyzeBySource(ctx, source)
 		if err != nil {
-			h.logger.Error("Error durante el análisis de sentimiento", err)
+			h.logger.Error("Error durante el análisis de sentimiento", err, "source", source)
 			return
 		}
 
 		h.logger.Info("Análisis de sentimiento completado",
+			"source", source,
 			"processed", result.TotalProcessed,
 			"analyzed", result.TotalAnalyzed,
 			"errors", len(result.Errors))
@@ -80,7 +96,7 @@ func (h *SentimentHandler) GetSentimentStats(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	stats, err := h.semanticRepo.GetSentimentStats(ctx)
+	stats, err := h.sentimentRepo.GetSentimentStats(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"status":  "error",
@@ -95,7 +111,7 @@ func (h *SentimentHandler) GetSentimentStats(c *gin.Context) {
 	})
 }
 
-// GetArticlesBySentiment obtiene artículos filtrados por sentimiento
+// GetArticlesBySentiment obtiene análisis de sentimiento filtrados por sentimiento
 func (h *SentimentHandler) GetArticlesBySentiment(c *gin.Context) {
 	sentiment := c.Query("sentiment")
 	if sentiment == "" {
@@ -109,7 +125,7 @@ func (h *SentimentHandler) GetArticlesBySentiment(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	articles, err := h.semanticRepo.FindBySentiment(ctx, sentiment, 100)
+	analyses, err := h.sentimentRepo.FindBySentiment(ctx, sentiment, 100)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"status":  "error",
@@ -121,8 +137,7 @@ func (h *SentimentHandler) GetArticlesBySentiment(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":    "success",
 		"sentiment": sentiment,
-		"count":     len(articles),
-		"data":      articles,
+		"count":     len(analyses),
+		"data":      analyses,
 	})
 }
-

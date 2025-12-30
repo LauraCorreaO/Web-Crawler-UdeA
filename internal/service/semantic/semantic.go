@@ -99,18 +99,31 @@ func (s *SemanticService) ExtractSemanticInfo(
 
 // ExtractAllSemanticInfo procesa todos los artículos limpiados
 func (s *SemanticService) ExtractAllSemanticInfo(ctx context.Context) (*ExtractResult, error) {
+	return s.ExtractBySource(ctx, "")
+}
+
+// ExtractBySource procesa artículos limpiados de un periódico específico
+// Si source está vacío, procesa todos los artículos
+func (s *SemanticService) ExtractBySource(ctx context.Context, source string) (*ExtractResult, error) {
 	startTime := time.Now()
 	result := &ExtractResult{
 		Errors: []error{},
 	}
 
-	// Obtener todos los artículos limpiados
-	articles, err := s.cleanedArticleRepo.GetAll(ctx, 10000, 0)
+	// Obtener artículos limpiados filtrados por source
+	var articles []*domain.CleanedArticle
+	var err error
+	if source != "" {
+		articles, err = s.cleanedArticleRepo.FindBySource(ctx, source, 10000)
+		s.logger.Info("Iniciando extracción semántica", "source", source, "total", len(articles))
+	} else {
+		articles, err = s.cleanedArticleRepo.GetAll(ctx, 10000, 0)
+		s.logger.Info("Iniciando extracción semántica", "total", len(articles))
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("error obteniendo artículos limpiados: %w", err)
 	}
-
-	s.logger.Info("Iniciando extracción semántica", "total", len(articles))
 
 	for _, article := range articles {
 		result.TotalProcessed++

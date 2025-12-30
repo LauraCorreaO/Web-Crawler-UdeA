@@ -55,7 +55,7 @@ func (s *CleanerService) CleanArticle(ctx context.Context, article *domain.Artic
 	if article == nil {
 		return nil, fmt.Errorf("artículo no puede ser nil")
 	}
-	
+
 	cleaned := &domain.CleanedArticle{
 		Date:      article.Date,
 		URL:       article.URL,
@@ -63,45 +63,58 @@ func (s *CleanerService) CleanArticle(ctx context.Context, article *domain.Artic
 		CleanedAt: time.Now(),
 		Language:  "unknown",
 	}
-	
+
 	// Limpiar título y texto
 	cleaned.Title = s.cleanText(article.Title)
 	cleaned.Text = s.cleanText(article.Text)
-	
+
 	// Normalizar fecha
 	cleaned.DateNormalized = s.normalizeDate(article.Date)
-	
+
 	// Detectar idioma
 	cleaned.Language = s.detectLanguage(cleaned.Title + " " + cleaned.Text)
-	
+
 	// Generar hash de contenido
 	cleaned.ContentHash = s.generateContentHash(article.URL, cleaned.Title, cleaned.Text)
-	
+
 	if !cleaned.IsValid() {
 		return nil, fmt.Errorf("artículo limpiado no es válido")
 	}
-	
+
 	return cleaned, nil
 }
 
 // CleanAllArticles procesa y limpia todos los artículos de la colección original
 func (s *CleanerService) CleanAllArticles(ctx context.Context) (*CleanResult, error) {
+	return s.CleanBySource(ctx, "")
+}
+
+// CleanBySource procesa y limpia artículos de un periódico específico
+// Si source está vacío, procesa todos los artículos
+func (s *CleanerService) CleanBySource(ctx context.Context, source string) (*CleanResult, error) {
 	startTime := time.Now()
 	result := &CleanResult{
 		Errors: []error{},
 	}
-	
-	// Obtener todos los artículos
-	articles, err := s.articleRepo.GetAll(ctx, 10000, 0)
+
+	// Obtener artículos filtrados por source
+	var articles []*domain.Article
+	var err error
+	if source != "" {
+		articles, err = s.articleRepo.FindBySource(ctx, source, 10000)
+		s.logger.Info("Iniciando limpieza de artículos", "source", source, "total", len(articles))
+	} else {
+		articles, err = s.articleRepo.GetAll(ctx, 10000, 0)
+		s.logger.Info("Iniciando limpieza de artículos", "total", len(articles))
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("error obteniendo artículos: %w", err)
 	}
-	
-	s.logger.Info("Iniciando limpieza de artículos", "total", len(articles))
-	
+
 	for _, article := range articles {
 		result.TotalProcessed++
-		
+
 		// Limpiar artículo
 		cleaned, err := s.CleanArticle(ctx, article)
 		if err != nil {
@@ -109,7 +122,7 @@ func (s *CleanerService) CleanAllArticles(ctx context.Context) (*CleanResult, er
 			result.Errors = append(result.Errors, fmt.Errorf("error limpiando %s: %w", article.URL, err))
 			continue
 		}
-		
+
 		// Verificar si ya existe
 		exists, err := s.cleanedArticleRepo.ExistsByHash(ctx, cleaned.ContentHash)
 		if err != nil {
@@ -117,22 +130,22 @@ func (s *CleanerService) CleanAllArticles(ctx context.Context) (*CleanResult, er
 			result.Errors = append(result.Errors, fmt.Errorf("error verificando duplicado: %w", err))
 			continue
 		}
-		
+
 		if exists {
 			result.Duplicates++
 			s.logger.Debug("Artículo duplicado omitido", "hash", cleaned.ContentHash)
 			continue
 		}
-		
+
 		// Guardar artículo limpiado
 		if err := s.cleanedArticleRepo.Save(ctx, cleaned); err != nil {
 			s.logger.Error("Error guardando artículo limpiado", err, "url", cleaned.URL)
 			result.Errors = append(result.Errors, fmt.Errorf("error guardando %s: %w", cleaned.URL, err))
 			continue
 		}
-		
+
 		result.TotalCleaned++
-		
+
 		if result.TotalCleaned%10 == 0 {
 			s.logger.Info("Progreso de limpieza",
 				"processed", result.TotalProcessed,
@@ -140,7 +153,7 @@ func (s *CleanerService) CleanAllArticles(ctx context.Context) (*CleanResult, er
 				"duplicates", result.Duplicates)
 		}
 	}
-	
+
 	result.Duration = time.Since(startTime)
 	s.logger.Info("Limpieza completada",
 		"processed", result.TotalProcessed,
@@ -148,7 +161,7 @@ func (s *CleanerService) CleanAllArticles(ctx context.Context) (*CleanResult, er
 		"duplicates", result.Duplicates,
 		"errors", len(result.Errors),
 		"duration", result.Duration)
-	
+
 	return result, nil
 }
 
@@ -157,7 +170,7 @@ func (s *CleanerService) cleanText(text string) string {
 	if text == "" {
 		return ""
 	}
-	
+
 	text = s.normalizeUTF8(text)
 	text = s.removeHTMLTags(text)
 	text = s.removeURLs(text)
@@ -166,7 +179,7 @@ func (s *CleanerService) cleanText(text string) string {
 	text = s.removeControlCharacters(text)
 	text = s.normalizeWhitespace(text)
 	text = s.normalizeLineBreaks(text)
-	
+
 	return strings.TrimSpace(text)
 }
 
@@ -183,7 +196,7 @@ func (s *CleanerService) normalizeUTF8(text string) string {
 		}
 		text = result.String()
 	}
-	
+
 	var normalized strings.Builder
 	for _, r := range text {
 		if unicode.IsSpace(r) {
@@ -192,7 +205,7 @@ func (s *CleanerService) normalizeUTF8(text string) string {
 			normalized.WriteRune(r)
 		}
 	}
-	
+
 	return normalized.String()
 }
 
@@ -206,10 +219,10 @@ func (s *CleanerService) removeHTMLTags(text string) string {
 func (s *CleanerService) removeURLs(text string) string {
 	urlRegex := regexp.MustCompile(`https?://[^\s]+`)
 	text = urlRegex.ReplaceAllString(text, "")
-	
+
 	urlRegex2 := regexp.MustCompile(`www\.[^\s]+`)
 	text = urlRegex2.ReplaceAllString(text, "")
-	
+
 	return text
 }
 
@@ -230,19 +243,19 @@ func (s *CleanerService) removeSocialMediaMentions(text string) string {
 		"Me gusta", "me gusta",
 		"Compartir", "compartir",
 	}
-	
+
 	for _, pattern := range socialPatterns {
 		text = strings.ReplaceAll(text, pattern, "")
 	}
-	
+
 	// Remover menciones de usuario (ej: @usuario)
 	mentionRegex := regexp.MustCompile(`@\w+`)
 	text = mentionRegex.ReplaceAllString(text, "")
-	
+
 	// Remover hashtags
 	hashtagRegex := regexp.MustCompile(`#\w+`)
 	text = hashtagRegex.ReplaceAllString(text, "")
-	
+
 	return text
 }
 
@@ -262,11 +275,11 @@ func (s *CleanerService) removeAdText(text string) string {
 		"Haz clic aquí", "haz clic aquí",
 		"Click aquí", "click aquí",
 	}
-	
+
 	for _, pattern := range adPatterns {
 		text = strings.ReplaceAll(text, pattern, "")
 	}
-	
+
 	return text
 }
 
@@ -299,7 +312,7 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 	if dateStr == "" {
 		return time.Now()
 	}
-	
+
 	// Lista de formatos de fecha comunes en periódicos colombianos
 	dateFormats := []string{
 		time.RFC3339,           // "2006-01-02T15:04:05Z07:00"
@@ -318,27 +331,27 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 		"02 ene 2006",          // Mes abreviado
 		"02 ene. 2006",         // Mes abreviado con punto
 	}
-	
+
 	// Intentar parsear con cada formato
 	for _, format := range dateFormats {
 		if t, err := time.Parse(format, dateStr); err == nil {
 			return t
 		}
 	}
-	
+
 	// Si tiene formato "DD de MMMM de YYYY" más específico
 	spanishMonthRegex := regexp.MustCompile(`(\d{1,2})\s+de\s+(\w+)\s+de\s+(\d{4})`)
 	if matches := spanishMonthRegex.FindStringSubmatch(dateStr); len(matches) == 4 {
 		day := matches[1]
 		monthStr := strings.ToLower(matches[2])
 		year := matches[3]
-		
+
 		months := map[string]string{
 			"enero": "01", "febrero": "02", "marzo": "03", "abril": "04",
 			"mayo": "05", "junio": "06", "julio": "07", "agosto": "08",
 			"septiembre": "09", "octubre": "10", "noviembre": "11", "diciembre": "12",
 		}
-		
+
 		if month, ok := months[monthStr]; ok {
 			dateStr := fmt.Sprintf("%s-%s-%s", year, month, day)
 			if len(day) == 1 {
@@ -349,7 +362,7 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 			}
 		}
 	}
-	
+
 	// Si no se puede parsear, retornar fecha actual
 	return time.Now()
 }
@@ -357,7 +370,7 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 // detectLanguage detecta el idioma del texto basado en palabras comunes
 func (s *CleanerService) detectLanguage(text string) string {
 	text = strings.ToLower(text)
-	
+
 	spanishWords := []string{
 		"el", "la", "los", "las", "de", "del", "que", "y", "en", "un", "una", "es", "son",
 		"con", "por", "para", "como", "más", "muy", "también", "pero", "o", "si", "no",
@@ -378,7 +391,7 @@ func (s *CleanerService) detectLanguage(text string) string {
 		"defender", "proponer", "demostrar", "faltar", "actuar", "lograr", "comprar",
 		"recoger", "empezar", "repetir", "arreglar", "firmar", "intentar", "observar",
 	}
-	
+
 	englishWords := []string{
 		"the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not",
 		"on", "with", "he", "as", "you", "do", "at", "this", "but", "his", "by", "from",
@@ -392,10 +405,10 @@ func (s *CleanerService) detectLanguage(text string) string {
 		"us", "is", "are", "was", "were", "been", "being", "has", "had", "does", "did",
 		"doing", "shall", "should", "will", "would", "may", "might", "must", "can", "could",
 	}
-	
+
 	spanishCount := 0
 	englishCount := 0
-	
+
 	words := strings.Fields(text)
 	for _, word := range words {
 		for _, sw := range spanishWords {
@@ -411,14 +424,14 @@ func (s *CleanerService) detectLanguage(text string) string {
 			}
 		}
 	}
-	
+
 	if spanishCount > 5 && spanishCount > englishCount*2 {
 		return "es"
 	}
 	if englishCount > 5 && englishCount > spanishCount*2 {
 		return "en"
 	}
-	
+
 	return "es" // Default a español
 }
 
@@ -428,4 +441,3 @@ func (s *CleanerService) generateContentHash(url, title, text string) string {
 	hash := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(hash[:])
 }
-

@@ -1,0 +1,62 @@
+{
+  "name": "El Espectador",
+  "allowed_domains": ["www.elespectador.com", "elespectador.com"],
+  "base_url": "https://www.elespectador.com",
+  "search_url_template": "https://www.elespectador.com/buscador/{keyword}",
+  "article_link_selectors": [
+    "section.results a",
+    "div.search-results a",
+    "div.result a",
+    "div.list a",
+    "ul.search-results a",
+    ".search-list a",
+    ".search-results-list a",
+    ".buscador a",
+    ".searchCard a",
+    ".card a",
+    "a"
+  ],
+  "title_selectors": [
+    "h1"
+  ],
+  "date_selectors": [
+    "time[datetime]",
+    "span.Date"
+  ],
+  "body_selectors": [
+    ".Article-Body p",
+    ".article__body p",
+    ".content__body p",
+    ".contenido p",
+    "article p",
+    "div[itemprop='articleBody'] p"
+  ],
+  "skip_patterns": [
+    "facebook",
+    "twitter",
+    "instagram",
+    "youtube",
+    "/tags/",
+    "buscador",
+    "amp"
+  ],
+  "valid_sections": [
+    "/colombia/",
+    "/mundo/",
+    "/economia/",
+    "/salud/",
+    "/medio-ambiente/",
+    "/opinion/",
+    "/bogota/",
+    "/nacional/",
+    "/internacional/",
+    "/tecnologia/",
+    "/deportes/"
+  ],
+  "require_keyword_match": true,
+  "max_articles": 300,
+  "article_container": "body",
+  "max_pages": 10,
+  "requires_js": false
+}
+

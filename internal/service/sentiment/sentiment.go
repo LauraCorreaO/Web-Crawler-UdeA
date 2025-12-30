@@ -12,8 +12,9 @@ import (
 
 // SentimentService maneja el análisis de sentimiento
 type SentimentService struct {
-	semanticRepo repository.SemanticArticleRepository
-	logger       Logger
+	semanticRepo  repository.SemanticArticleRepository
+	sentimentRepo repository.SentimentAnalysisRepository
+	logger        Logger
 }
 
 // Logger interface para logging
@@ -34,11 +35,13 @@ type AnalyzeResult struct {
 // NewSentimentService crea una nueva instancia del servicio de sentimiento
 func NewSentimentService(
 	semanticRepo repository.SemanticArticleRepository,
+	sentimentRepo repository.SentimentAnalysisRepository,
 	logger Logger,
 ) *SentimentService {
 	return &SentimentService{
-		semanticRepo: semanticRepo,
-		logger:       logger,
+		semanticRepo:  semanticRepo,
+		sentimentRepo: sentimentRepo,
+		logger:        logger,
 	}
 }
 
@@ -62,18 +65,74 @@ func (s *SentimentService) AnalyzeSentiment(
 
 // AnalyzeAllSentiments procesa todos los artículos semánticos
 func (s *SentimentService) AnalyzeAllSentiments(ctx context.Context) (*AnalyzeResult, error) {
+	return s.AnalyzeBySource(ctx, "")
+}
+
+// AnalyzeBySource procesa artículos semánticos de un periódico específico
+// Si source está vacío, procesa todos los artículos
+func (s *SentimentService) AnalyzeBySource(ctx context.Context, source string) (*AnalyzeResult, error) {
 	startTime := time.Now()
 	result := &AnalyzeResult{
 		Errors: []error{},
 	}
 
-	// Obtener todos los artículos semánticos (usando un método helper)
-	// Por ahora, iteramos usando FindByHash con un hash dummy para obtener todos
-	// En producción, deberías agregar un método GetAll al repositorio
-	s.logger.Info("Iniciando análisis de sentimiento")
+	// Obtener artículos semánticos filtrados por source
+	articles, err := s.semanticRepo.FindBySource(ctx, source, 10000)
+	if err != nil {
+		return nil, fmt.Errorf("error obteniendo artículos semánticos: %w", err)
+	}
 
-	// Nota: Este método necesita un GetAll en el repositorio
-	// Por ahora, asumimos que se llama desde un handler que itera sobre los artículos
+	if source != "" {
+		s.logger.Info("Iniciando análisis de sentimiento", "source", source, "total", len(articles))
+	} else {
+		s.logger.Info("Iniciando análisis de sentimiento", "total", len(articles))
+	}
+
+	for _, article := range articles {
+		result.TotalProcessed++
+
+		// Verificar si ya tiene análisis de sentimiento
+		existing, err := s.sentimentRepo.FindByHash(ctx, article.ContentHash)
+		if err != nil {
+			s.logger.Error("Error verificando análisis existente", err, "hash", article.ContentHash)
+			result.Errors = append(result.Errors, fmt.Errorf("error verificando %s: %w", article.URL, err))
+			continue
+		}
+
+		if existing == nil || existing.SentimentAnalysis.ComputedAt.IsZero() {
+			// Analizar sentimiento
+			sentiment, err := s.AnalyzeSentiment(ctx, article)
+			if err != nil {
+				s.logger.Error("Error analizando sentimiento", err, "url", article.URL)
+				result.Errors = append(result.Errors, fmt.Errorf("error en %s: %w", article.URL, err))
+				continue
+			}
+
+			// Crear documento de análisis de sentimiento
+			sentimentDoc := &domain.SentimentAnalysisDocument{
+				ContentHash:       article.ContentHash,
+				SentimentAnalysis: *sentiment,
+			}
+
+			// Guardar en colección separada
+			if err := s.sentimentRepo.Save(ctx, sentimentDoc); err != nil {
+				s.logger.Error("Error guardando análisis de sentimiento", err, "url", article.URL)
+				result.Errors = append(result.Errors, fmt.Errorf("error guardando %s: %w", article.URL, err))
+				continue
+			}
+
+			result.TotalAnalyzed++
+		} else {
+			s.logger.Debug("Artículo ya analizado", "hash", article.ContentHash)
+		}
+
+		if result.TotalAnalyzed%10 == 0 {
+			s.logger.Info("Progreso de análisis de sentimiento",
+				"processed", result.TotalProcessed,
+				"analyzed", result.TotalAnalyzed)
+		}
+	}
+
 	result.Duration = time.Since(startTime)
 	return result, nil
 }
@@ -381,4 +440,3 @@ func contains(slice []string, item string) bool {
 	}
 	return false
 }
-

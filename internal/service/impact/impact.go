@@ -12,8 +12,10 @@ import (
 
 // ImpactService maneja el cálculo de impact scores
 type ImpactService struct {
-	semanticRepo repository.SemanticArticleRepository
-	logger       Logger
+	semanticRepo  repository.SemanticArticleRepository
+	sentimentRepo repository.SentimentAnalysisRepository // Necesario para calcular impact score
+	impactRepo    repository.ImpactScoreRepository
+	logger        Logger
 }
 
 // Logger interface para logging
@@ -25,20 +27,24 @@ type Logger interface {
 
 // CalculateResult contiene el resultado del cálculo
 type CalculateResult struct {
-	TotalProcessed int
+	TotalProcessed  int
 	TotalCalculated int
-	Errors         []error
-	Duration       time.Duration
+	Errors          []error
+	Duration        time.Duration
 }
 
 // NewImpactService crea una nueva instancia del servicio de impact
 func NewImpactService(
 	semanticRepo repository.SemanticArticleRepository,
+	sentimentRepo repository.SentimentAnalysisRepository,
+	impactRepo repository.ImpactScoreRepository,
 	logger Logger,
 ) *ImpactService {
 	return &ImpactService{
-		semanticRepo: semanticRepo,
-		logger:       logger,
+		semanticRepo:  semanticRepo,
+		sentimentRepo: sentimentRepo,
+		impactRepo:    impactRepo,
+		logger:        logger,
 	}
 }
 
@@ -49,6 +55,12 @@ func (s *ImpactService) CalculateImpactScore(
 ) (*domain.ImpactScore, error) {
 	if semanticArticle == nil {
 		return nil, fmt.Errorf("artículo semántico no puede ser nil")
+	}
+
+	// Obtener análisis de sentimiento del repositorio
+	sentimentDoc, err := s.sentimentRepo.FindByHash(ctx, semanticArticle.ContentHash)
+	if err != nil {
+		return nil, fmt.Errorf("error obteniendo análisis de sentimiento: %w", err)
 	}
 
 	score := domain.ImpactScore{
@@ -63,7 +75,16 @@ func (s *ImpactService) CalculateImpactScore(
 	score.ThematicImpact = s.calculateThematicImpact(semanticArticle)
 
 	// 3. Sentiment Score (20%)
-	score.SentimentScore = s.calculateSentimentComponent(semanticArticle)
+	if sentimentDoc != nil {
+		score.SentimentScore = s.calculateSentimentComponentFromDoc(sentimentDoc.SentimentAnalysis)
+	} else {
+		// Si no hay análisis de sentimiento, usar valor por defecto
+		score.SentimentScore = domain.ComponentScore{
+			Weight:      0.20,
+			Score:       50.0,
+			Explanation: "Sin análisis de sentimiento disponible",
+		}
+	}
 
 	// 4. Alcance del Medio (20%)
 	score.MediaReach = s.calculateMediaReach(semanticArticle)
@@ -80,10 +101,14 @@ func (s *ImpactService) CalculateImpactScore(
 			score.ContributionDepth.Score*score.ContributionDepth.Weight
 
 	// Calcular métricas para IIS
+	var sentimentAnalysis *domain.SentimentAnalysis
+	if sentimentDoc != nil {
+		sentimentAnalysis = &sentimentDoc.SentimentAnalysis
+	}
 	score.MediaExposure = s.calculateMediaExposure(semanticArticle, score)
-	score.SentimentPolarity = s.calculateSentimentPolarity(semanticArticle)
-	score.PolicyInfluence = s.calculatePolicyInfluence(semanticArticle)
-	score.EngagementScore = s.calculateEngagement(semanticArticle)
+	score.SentimentPolarity = s.calculateSentimentPolarity(sentimentAnalysis)
+	score.PolicyInfluence = s.calculatePolicyInfluence(semanticArticle, sentimentAnalysis)
+	score.EngagementScore = s.calculateEngagement(semanticArticle, sentimentAnalysis)
 
 	// Calcular IIS (Integrated Impact Score)
 	score.IIS =
@@ -93,6 +118,79 @@ func (s *ImpactService) CalculateImpactScore(
 			0.15*score.EngagementScore
 
 	return &score, nil
+}
+
+// CalculateAllImpactScores calcula los impact scores de todos los artículos semánticos
+func (s *ImpactService) CalculateAllImpactScores(ctx context.Context) (*CalculateResult, error) {
+	return s.CalculateBySource(ctx, "")
+}
+
+// CalculateBySource calcula los impact scores de artículos semánticos de un periódico específico
+// Si source está vacío, procesa todos los artículos
+func (s *ImpactService) CalculateBySource(ctx context.Context, source string) (*CalculateResult, error) {
+	startTime := time.Now()
+	result := &CalculateResult{
+		Errors: []error{},
+	}
+
+	// Obtener artículos semánticos filtrados por source
+	articles, err := s.semanticRepo.FindBySource(ctx, source, 10000)
+	if err != nil {
+		return nil, fmt.Errorf("error obteniendo artículos semánticos: %w", err)
+	}
+
+	if source != "" {
+		s.logger.Info("Iniciando cálculo de impact scores", "source", source, "total", len(articles))
+	} else {
+		s.logger.Info("Iniciando cálculo de impact scores", "total", len(articles))
+	}
+
+	for _, article := range articles {
+		result.TotalProcessed++
+
+		// Verificar si ya tiene impact score
+		existing, err := s.impactRepo.FindByHash(ctx, article.ContentHash)
+		if err != nil {
+			s.logger.Error("Error verificando impact score existente", err, "hash", article.ContentHash)
+			result.Errors = append(result.Errors, fmt.Errorf("error verificando %s: %w", article.URL, err))
+			continue
+		}
+
+		if existing == nil || existing.ImpactScore.CalculatedAt.IsZero() {
+			impactScore, err := s.CalculateImpactScore(ctx, article)
+			if err != nil {
+				s.logger.Error("Error calculando impact score", err, "hash", article.ContentHash)
+				result.Errors = append(result.Errors, fmt.Errorf("error en %s: %w", article.URL, err))
+				continue
+			}
+
+			// Crear documento de impact score
+			impactDoc := &domain.ImpactScoreDocument{
+				ContentHash: article.ContentHash,
+				ImpactScore: *impactScore,
+			}
+
+			// Guardar en colección separada
+			if err := s.impactRepo.Save(ctx, impactDoc); err != nil {
+				s.logger.Error("Error guardando impact score", err, "hash", article.ContentHash)
+				result.Errors = append(result.Errors, fmt.Errorf("error guardando %s: %w", article.URL, err))
+				continue
+			}
+
+			result.TotalCalculated++
+		} else {
+			s.logger.Debug("Artículo ya tiene impact score calculado", "hash", article.ContentHash)
+		}
+
+		if result.TotalCalculated%10 == 0 {
+			s.logger.Info("Progreso de cálculo de impact scores",
+				"processed", result.TotalProcessed,
+				"calculated", result.TotalCalculated)
+		}
+	}
+
+	result.Duration = time.Since(startTime)
+	return result, nil
 }
 
 func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) domain.ComponentScore {
@@ -192,13 +290,11 @@ func (s *ImpactService) calculateThematicImpact(article *domain.SemanticArticle)
 	return component
 }
 
-func (s *ImpactService) calculateSentimentComponent(article *domain.SemanticArticle) domain.ComponentScore {
+func (s *ImpactService) calculateSentimentComponentFromDoc(sentiment domain.SentimentAnalysis) domain.ComponentScore {
 	component := domain.ComponentScore{
 		Weight:  0.20,
 		Factors: []string{},
 	}
-
-	sentiment := article.SentimentAnalysis
 	score := 50.0
 
 	switch sentiment.OverallSentiment {
@@ -337,8 +433,10 @@ func (s *ImpactService) calculateMediaExposure(article *domain.SemanticArticle, 
 	return math.Min(exposure, 100.0)
 }
 
-func (s *ImpactService) calculateSentimentPolarity(article *domain.SemanticArticle) float64 {
-	sentiment := article.SentimentAnalysis
+func (s *ImpactService) calculateSentimentPolarity(sentiment *domain.SentimentAnalysis) float64 {
+	if sentiment == nil {
+		return 50.0 // Valor por defecto si no hay análisis
+	}
 
 	switch sentiment.OverallSentiment {
 	case "positive":
@@ -352,10 +450,10 @@ func (s *ImpactService) calculateSentimentPolarity(article *domain.SemanticArtic
 	}
 }
 
-func (s *ImpactService) calculatePolicyInfluence(article *domain.SemanticArticle) float64 {
+func (s *ImpactService) calculatePolicyInfluence(article *domain.SemanticArticle, sentiment *domain.SentimentAnalysis) float64 {
 	score := 0.0
 
-	if article.SentimentAnalysis.RequiresAction {
+	if sentiment != nil && sentiment.RequiresAction {
 		score += 30.0
 	}
 
@@ -377,26 +475,30 @@ func (s *ImpactService) calculatePolicyInfluence(article *domain.SemanticArticle
 		}
 	}
 
-	if article.SentimentAnalysis.SocialImpact.Sentiment == "positive" ||
-		article.SentimentAnalysis.SocialImpact.Sentiment == "negative" {
+	if sentiment != nil && (sentiment.SocialImpact.Sentiment == "positive" ||
+		sentiment.SocialImpact.Sentiment == "negative") {
 		score += 25.0
 	}
 
 	return math.Min(score, 100.0)
 }
 
-func (s *ImpactService) calculateEngagement(article *domain.SemanticArticle) float64 {
+func (s *ImpactService) calculateEngagement(article *domain.SemanticArticle, sentiment *domain.SentimentAnalysis) float64 {
 	score := 0.0
 
-	if article.SentimentAnalysis.IsCrisis {
+	if sentiment == nil {
+		return score
+	}
+
+	if sentiment.IsCrisis {
 		score += 30.0
 	}
 
-	if article.SentimentAnalysis.IsBreakthrough {
+	if sentiment.IsBreakthrough {
 		score += 25.0
 	}
 
-	emotionCount := len(article.SentimentAnalysis.Emotions)
+	emotionCount := len(sentiment.Emotions)
 	if emotionCount > 0 {
 		emotionScore := math.Min(float64(emotionCount)*7.0, 20.0)
 		score += emotionScore
@@ -413,4 +515,3 @@ func (s *ImpactService) calculateEngagement(article *domain.SemanticArticle) flo
 
 	return math.Min(score, 100.0)
 }
-

@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"context"
-	"fmt"
+	"crawler/internal/domain"
 	"crawler/internal/repository"
 	"crawler/internal/service/impact"
 	"crawler/internal/service/semantic"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,12 +18,13 @@ import (
 // SemanticHandler maneja las peticiones relacionadas con extracción semántica
 type SemanticHandler struct {
 	semanticService *semantic.SemanticService
-	impactService  *impact.ImpactService
-	cleanedRepo    repository.CleanedArticleRepository
-	semanticRepo   repository.SemanticArticleRepository
-	logger         Logger
-	mu             sync.Mutex
-	isExtracting   bool
+	impactService   *impact.ImpactService
+	cleanedRepo     repository.CleanedArticleRepository
+	semanticRepo    repository.SemanticArticleRepository
+	impactRepo      repository.ImpactScoreRepository
+	logger          Logger
+	mu              sync.Mutex
+	isExtracting    bool
 }
 
 // NewSemanticHandler crea una nueva instancia del handler semántico
@@ -30,6 +33,7 @@ func NewSemanticHandler(
 	impactService *impact.ImpactService,
 	cleanedRepo repository.CleanedArticleRepository,
 	semanticRepo repository.SemanticArticleRepository,
+	impactRepo repository.ImpactScoreRepository,
 	logger Logger,
 ) *SemanticHandler {
 	return &SemanticHandler{
@@ -37,12 +41,16 @@ func NewSemanticHandler(
 		impactService:   impactService,
 		cleanedRepo:     cleanedRepo,
 		semanticRepo:    semanticRepo,
+		impactRepo:      impactRepo,
 		logger:          logger,
 	}
 }
 
 // ExtractAllSemanticInfo inicia la extracción semántica de todos los artículos
+// También acepta el parámetro opcional ?source= para filtrar por periódico
 func (h *SemanticHandler) ExtractAllSemanticInfo(c *gin.Context) {
+	source := strings.TrimSpace(c.Query("source"))
+
 	h.mu.Lock()
 	if h.isExtracting {
 		h.mu.Unlock()
@@ -61,22 +69,29 @@ func (h *SemanticHandler) ExtractAllSemanticInfo(c *gin.Context) {
 		h.mu.Unlock()
 	}()
 
+	message := "Iniciando extracción semántica de artículos"
+	if source != "" {
+		message = fmt.Sprintf("Iniciando extracción semántica de artículos de %s", source)
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "iniciado",
-		"message": "Iniciando extracción semántica de artículos",
+		"message": message,
+		"source":  source,
 	})
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 		defer cancel()
 
-		result, err := h.semanticService.ExtractAllSemanticInfo(ctx)
+		result, err := h.semanticService.ExtractBySource(ctx, source)
 		if err != nil {
-			h.logger.Error("Error durante la extracción semántica", err)
+			h.logger.Error("Error durante la extracción semántica", err, "source", source)
 			return
 		}
 
 		h.logger.Info("Extracción semántica completada",
+			"source", source,
 			"processed", result.TotalProcessed,
 			"extracted", result.TotalExtracted,
 			"errors", len(result.Errors))
@@ -146,9 +161,13 @@ func (h *SemanticHandler) ExtractSemanticSingle(c *gin.Context) {
 		h.logger.Error("Error calculando impact score", err, "hash", req.ContentHash)
 		// Continuar sin impact score
 	} else {
-		semanticArticle.ImpactScore = *impactScore
-		if err := h.semanticRepo.UpdateImpactScore(ctx, req.ContentHash, *impactScore); err != nil {
-			h.logger.Error("Error actualizando impact score", err, "hash", req.ContentHash)
+		// Guardar en colección separada
+		impactDoc := &domain.ImpactScoreDocument{
+			ContentHash: req.ContentHash,
+			ImpactScore: *impactScore,
+		}
+		if err := h.impactRepo.Save(ctx, impactDoc); err != nil {
+			h.logger.Error("Error guardando impact score", err, "hash", req.ContentHash)
 		}
 	}
 
@@ -193,4 +212,3 @@ func (h *SemanticHandler) GetRandomArticle(c *gin.Context) {
 		},
 	})
 }
-

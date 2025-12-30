@@ -16,6 +16,7 @@ type Config struct {
 	Database DatabaseConfig
 	AI       AIConfig
 	Crawler  CrawlerConfig
+	Browser  BrowserConfig
 	LogLevel string
 }
 
@@ -53,6 +54,13 @@ type CrawlerConfig struct {
 	AllowedDomains []string
 }
 
+// BrowserConfig contiene la configuración del headless browser
+type BrowserConfig struct {
+	Timeout  time.Duration // Timeout para operaciones del browser
+	Headless bool          // Modo headless (siempre true para Rod)
+	WaitTime time.Duration // Tiempo de espera para que JS cargue
+}
+
 // Load carga la configuración desde variables de entorno
 func Load() (*Config, error) {
 	// Intentar cargar archivo .env (si existe, no es error si no existe)
@@ -82,6 +90,11 @@ func Load() (*Config, error) {
 			MaxArticles:    getIntEnv("CRAWLER_MAX_ARTICLES", 300),
 			Timeout:        getDurationEnv("CRAWLER_TIMEOUT", 30*time.Second),
 			AllowedDomains: []string{}, // Se configura por crawler específico
+		},
+		Browser: BrowserConfig{
+			Timeout:  getDurationEnv("BROWSER_TIMEOUT", 60*time.Second),
+			Headless: true, // Rod siempre usa headless
+			WaitTime: getDurationEnv("BROWSER_WAIT_TIME", 3*time.Second),
 		},
 		LogLevel: getEnv("LOG_LEVEL", "info"),
 	}
