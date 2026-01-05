@@ -25,6 +25,7 @@ func SetupRoutes(
 	router.POST("/crawl/elcolombiano", crawlerHandler.CrawlElColombiano)
 	router.POST("/crawl/elespectador", crawlerHandler.CrawlElEspectador)
 	router.POST("/crawl/both", crawlerHandler.CrawlAll)
+
 	router.POST("/crawl/generic", crawlerHandler.CrawlGeneric)
 
 	// Endpoints para limpieza
