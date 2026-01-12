@@ -57,7 +57,7 @@ func (s *SentimentService) AnalyzeSentiment(
 	fullText := strings.ToLower(semanticArticle.Title + " " + semanticArticle.Text)
 	analysis := s.analyzeByRules(fullText, semanticArticle.Title)
 
-	analysis.Source = "rules"
+	analysis.Source = semanticArticle.Source
 	analysis.ComputedAt = time.Now()
 
 	return &analysis, nil

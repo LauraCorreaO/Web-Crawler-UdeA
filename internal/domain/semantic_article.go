@@ -109,6 +109,7 @@ type ImpactScore struct {
 
 	IIS float64 `bson:"iis" json:"iis"`
 
+	Source      string    `bson:"source" json:"source"`
 	CalculatedAt time.Time `bson:"calculated_at" json:"calculated_at"`
 	Version      string    `bson:"version" json:"version"`
 }

@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"crawler/internal/service/crawler"
-	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -14,7 +13,6 @@ import (
 // CrawlerHandler maneja las peticiones relacionadas con crawling
 type CrawlerHandler struct {
 	crawlerService *crawler.CrawlerService
-	profileLoader  *crawler.ProfileLoader
 	logger         Logger
 	mu             sync.Mutex
 	isCrawling     bool
@@ -27,6 +25,12 @@ type Logger interface {
 	Debug(msg string, args ...interface{})
 }
 
+// CrawlRequest representa la petición de crawling
+type CrawlRequest struct {
+	Keyword     string `json:"keyword" binding:"required"`
+	MustContain string `json:"mustContain,omitempty"` // palabra que debe contener el artículo (opcional)
+}
+
 // NewCrawlerHandler crea una nueva instancia del handler de crawler
 func NewCrawlerHandler(
 	crawlerService *crawler.CrawlerService,
@@ -34,14 +38,8 @@ func NewCrawlerHandler(
 ) *CrawlerHandler {
 	return &CrawlerHandler{
 		crawlerService: crawlerService,
-		profileLoader:  crawler.NewProfileLoader(),
 		logger:         logger,
 	}
-}
-
-// CrawlRequest representa la petición de crawling
-type CrawlRequest struct {
-	Keyword string `json:"keyword" binding:"required"`
 }
 
 // CrawlElTiempo inicia el crawling de El Tiempo
@@ -77,11 +75,14 @@ func (h *CrawlerHandler) CrawlElTiempo(c *gin.Context) {
 	})
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
 
-		crawlerImpl := crawler.NewElTiempoCrawler(300)
-		result, err := h.crawlerService.CrawlWebsite(ctx, req.Keyword, crawlerImpl)
+		// añadir el filtro en el contexto para que el crawler (o el servicio) lo use
+		ctxWithFilter := context.WithValue(ctx, crawler.MustContainContextKey, req.MustContain)
+
+		crawlerImpl := crawler.NewElTiempoCrawler(1300, 67)
+		result, err := h.crawlerService.CrawlWebsite(ctxWithFilter, req.Keyword, crawlerImpl)
 		if err != nil {
 			h.logger.Error("Error en crawling", err)
 			return
@@ -127,11 +128,14 @@ func (h *CrawlerHandler) CrawlElColombiano(c *gin.Context) {
 	})
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
 		defer cancel()
 
-		crawlerImpl := crawler.NewElColombianoCrawler(300)
-		result, err := h.crawlerService.CrawlWebsite(ctx, req.Keyword, crawlerImpl)
+		// Añadir el filtro en el contexto para que el crawler lo use
+		ctxWithFilter := context.WithValue(ctx, crawler.MustContainContextKey, req.MustContain)
+
+		crawlerImpl := crawler.NewElColombianoCrawler(4000)
+		result, err := h.crawlerService.CrawlWebsite(ctxWithFilter, req.Keyword, crawlerImpl)
 		if err != nil {
 			h.logger.Error("Error en crawling", err)
 			return
@@ -180,8 +184,11 @@ func (h *CrawlerHandler) CrawlElEspectador(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 
+		// Añadir el filtro en el contexto para que el crawler lo use
+		ctxWithFilter := context.WithValue(ctx, crawler.MustContainContextKey, req.MustContain)
+
 		crawlerImpl := crawler.NewElEspectadorCrawler(300)
-		result, err := h.crawlerService.CrawlWebsite(ctx, req.Keyword, crawlerImpl)
+		result, err := h.crawlerService.CrawlWebsite(ctxWithFilter, req.Keyword, crawlerImpl)
 		if err != nil {
 			h.logger.Error("Error en crawling", err)
 			return
@@ -229,13 +236,16 @@ func (h *CrawlerHandler) CrawlAll(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 
+		// Añadir el filtro en el contexto para que los crawlers lo usen
+		ctxWithFilter := context.WithValue(ctx, crawler.MustContainContextKey, req.MustContain)
+
 		var wg sync.WaitGroup
 
 		crawlers := []struct {
 			name string
 			impl crawler.WebsiteCrawler
 		}{
-			{"El Tiempo", crawler.NewElTiempoCrawler(300)},
+			{"El Tiempo", crawler.NewElTiempoCrawler(300, 10)},
 			{"El Colombiano", crawler.NewElColombianoCrawler(300)},
 			{"El Espectador", crawler.NewElEspectadorCrawler(300)},
 		}
@@ -244,7 +254,7 @@ func (h *CrawlerHandler) CrawlAll(c *gin.Context) {
 			wg.Add(1)
 			go func(cr crawler.WebsiteCrawler) {
 				defer wg.Done()
-				result, err := h.crawlerService.CrawlWebsite(ctx, req.Keyword, cr)
+				result, err := h.crawlerService.CrawlWebsite(ctxWithFilter, req.Keyword, cr)
 				if err != nil {
 					h.logger.Error("Error en crawling", err, "source", cr.SourceName())
 					return
@@ -258,83 +268,5 @@ func (h *CrawlerHandler) CrawlAll(c *gin.Context) {
 
 		wg.Wait()
 		h.logger.Info("Todos los crawlers finalizaron")
-	}()
-}
-
-// CrawlGenericRequest representa la petición para crawler genérico
-type CrawlGenericRequest struct {
-	Keyword     string                 `json:"keyword" binding:"required"`
-	Profile     map[string]interface{} `json:"profile" binding:"required"`
-	MaxArticles int                    `json:"max_articles,omitempty"`
-}
-
-// CrawlGeneric inicia el crawling usando un perfil genérico
-func (h *CrawlerHandler) CrawlGeneric(c *gin.Context) {
-	var req CrawlGenericRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"status":  "error",
-			"message": "Faltan campos requeridos: 'keyword' y 'profile'",
-		})
-		return
-	}
-
-	h.mu.Lock()
-	if h.isCrawling {
-		h.mu.Unlock()
-		c.JSON(http.StatusConflict, gin.H{
-			"status":  "error",
-			"message": "Ya hay un crawler en ejecución",
-		})
-		return
-	}
-	h.isCrawling = true
-	h.mu.Unlock()
-
-	defer func() {
-		h.mu.Lock()
-		h.isCrawling = false
-		h.mu.Unlock()
-	}()
-
-	// Cargar perfil desde el mapa
-	profile, err := h.profileLoader.LoadProfileFromMap(req.Profile)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"status":  "error",
-			"message": fmt.Sprintf("Error cargando perfil: %v", err),
-		})
-		return
-	}
-
-	maxArticles := req.MaxArticles
-	if maxArticles <= 0 {
-		maxArticles = profile.MaxArticles
-		if maxArticles <= 0 {
-			maxArticles = 300
-		}
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"status":  "iniciado",
-		"message": "Iniciando crawler genérico",
-		"source":  profile.Name,
-	})
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-
-		genericCrawler := crawler.NewGenericCrawler(profile, maxArticles)
-		result, err := h.crawlerService.CrawlWebsite(ctx, req.Keyword, genericCrawler)
-		if err != nil {
-			h.logger.Error("Error en crawling genérico", err, "source", profile.Name)
-			return
-		}
-
-		h.logger.Info("Crawling genérico completado",
-			"source", result.Source,
-			"found", result.TotalFound,
-			"saved", result.TotalSaved)
 	}()
 }

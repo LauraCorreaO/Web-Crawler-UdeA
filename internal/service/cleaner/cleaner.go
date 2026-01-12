@@ -59,7 +59,7 @@ func (s *CleanerService) CleanArticle(ctx context.Context, article *domain.Artic
 	cleaned := &domain.CleanedArticle{
 		Date:      article.Date,
 		URL:       article.URL,
-		Source:    article.Source,
+		Source:    s.normalizeSource(article.Source, article.URL),
 		CleanedAt: time.Now(),
 		Language:  "unknown",
 	}
@@ -440,4 +440,83 @@ func (s *CleanerService) generateContentHash(url, title, text string) string {
 	content := fmt.Sprintf("%s|%s|%s", url, title, text)
 	hash := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(hash[:])
+}
+
+// normalizeSource normaliza y valida el campo source
+// Si el source es una URL, extrae el nombre del portal del dominio
+// Valida que el source sea uno de los nombres válidos de portales
+func (s *CleanerService) normalizeSource(source, url string) string {
+	// Nombres válidos de portales
+	validSources := map[string]bool{
+		"El Tiempo":      true,
+		"El Colombiano":  true,
+		"El Espectador":  true,
+	}
+
+	// Si el source ya es un nombre válido, retornarlo
+	if validSources[source] {
+		return source
+	}
+
+	// Mapeo de dominios a nombres de portales
+	domainToSource := map[string]string{
+		"eltiempo.com":     "El Tiempo",
+		"www.eltiempo.com": "El Tiempo",
+		"elcolombiano.com": "El Colombiano",
+		"www.elcolombiano.com": "El Colombiano",
+		"elespectador.com": "El Espectador",
+		"www.elespectador.com": "El Espectador",
+	}
+
+	// Si el source parece una URL, intentar extraer el dominio
+	if strings.Contains(source, "http") || strings.Contains(source, "www.") || strings.Contains(source, ".com") {
+		// Intentar extraer el dominio de la URL
+		domain := s.extractDomain(source)
+		if domain != "" {
+			if portalName, ok := domainToSource[domain]; ok {
+				return portalName
+			}
+		}
+	}
+
+	// Si tenemos una URL del artículo, intentar extraer el dominio de ahí
+	if url != "" {
+		domain := s.extractDomain(url)
+		if domain != "" {
+			if portalName, ok := domainToSource[domain]; ok {
+				return portalName
+			}
+		}
+	}
+
+	// Si no se puede determinar, retornar el source original
+	// (podría ser un nombre válido que no está en el mapa)
+	return source
+}
+
+// extractDomain extrae el dominio de una URL
+func (s *CleanerService) extractDomain(urlOrDomain string) string {
+	// Remover protocolo si existe
+	urlOrDomain = strings.TrimSpace(urlOrDomain)
+	urlOrDomain = strings.TrimPrefix(urlOrDomain, "http://")
+	urlOrDomain = strings.TrimPrefix(urlOrDomain, "https://")
+	urlOrDomain = strings.TrimPrefix(urlOrDomain, "www.")
+
+	// Remover path y query parameters
+	if idx := strings.Index(urlOrDomain, "/"); idx != -1 {
+		urlOrDomain = urlOrDomain[:idx]
+	}
+	if idx := strings.Index(urlOrDomain, "?"); idx != -1 {
+		urlOrDomain = urlOrDomain[:idx]
+	}
+
+	// Remover puerto si existe
+	if idx := strings.Index(urlOrDomain, ":"); idx != -1 {
+		urlOrDomain = urlOrDomain[:idx]
+	}
+
+	// Convertir a minúsculas para comparación
+	urlOrDomain = strings.ToLower(urlOrDomain)
+
+	return urlOrDomain
 }

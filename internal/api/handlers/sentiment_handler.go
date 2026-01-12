@@ -35,14 +35,31 @@ func NewSentimentHandler(
 	}
 }
 
+// AnalyzeRequest representa la petición de análisis de sentimiento
+type AnalyzeRequest struct {
+	Source string `json:"source"`
+}
+
 // AnalyzeAllSentiments inicia el análisis de sentimiento de todos los artículos
 func (h *SentimentHandler) AnalyzeAllSentiments(c *gin.Context) {
 	h.AnalyzeSentimentsBySource(c)
 }
 
 // AnalyzeSentimentsBySource inicia el análisis de sentimiento de artículos filtrados por periódico
+// Acepta source desde body o query parameter (prioridad: body > query)
 func (h *SentimentHandler) AnalyzeSentimentsBySource(c *gin.Context) {
-	source := strings.TrimSpace(c.Query("source"))
+	var req AnalyzeRequest
+	source := ""
+	
+	// Intentar leer desde body
+	if err := c.ShouldBindJSON(&req); err == nil {
+		source = strings.TrimSpace(req.Source)
+	}
+	
+	// Si no hay source en body, intentar desde query parameter
+	if source == "" {
+		source = strings.TrimSpace(c.Query("source"))
+	}
 
 	h.mu.Lock()
 	if h.isAnalyzing {

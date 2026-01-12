@@ -36,14 +36,31 @@ func NewImpactHandler(
 	}
 }
 
+// CalculateRequest representa la petición de cálculo de impact scores
+type CalculateRequest struct {
+	Source string `json:"source"`
+}
+
 // CalculateAllImpactScores calcula los impact scores de todos los artículos
 func (h *ImpactHandler) CalculateAllImpactScores(c *gin.Context) {
 	h.CalculateImpactScoresBySource(c)
 }
 
 // CalculateImpactScoresBySource calcula los impact scores de artículos filtrados por periódico
+// Acepta source desde body o query parameter (prioridad: body > query)
 func (h *ImpactHandler) CalculateImpactScoresBySource(c *gin.Context) {
-	source := strings.TrimSpace(c.Query("source"))
+	var req CalculateRequest
+	source := ""
+	
+	// Intentar leer desde body
+	if err := c.ShouldBindJSON(&req); err == nil {
+		source = strings.TrimSpace(req.Source)
+	}
+	
+	// Si no hay source en body, intentar desde query parameter
+	if source == "" {
+		source = strings.TrimSpace(c.Query("source"))
+	}
 
 	h.mu.Lock()
 	if h.isCalculating {

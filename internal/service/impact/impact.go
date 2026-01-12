@@ -64,6 +64,7 @@ func (s *ImpactService) CalculateImpactScore(
 	}
 
 	score := domain.ImpactScore{
+		Source:      semanticArticle.Source,
 		CalculatedAt: time.Now(),
 		Version:      "v1.0",
 	}

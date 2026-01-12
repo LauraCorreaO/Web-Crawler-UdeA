@@ -15,8 +15,8 @@ type Logger interface {
 
 // SimpleLogger implementación simple de Logger
 type SimpleLogger struct {
-	level  string
-	infoLog *log.Logger
+	level    string
+	infoLog  *log.Logger
 	errorLog *log.Logger
 	debugLog *log.Logger
 }
@@ -35,7 +35,7 @@ func New(level string) Logger {
 func (l *SimpleLogger) Info(msg string, args ...interface{}) {
 	if l.shouldLog("info") {
 		if len(args) > 0 {
-			l.infoLog.Printf(msg, args...)
+			l.infoLog.Println(msg + " " + FormatArgs(args...))
 		} else {
 			l.infoLog.Println(msg)
 		}
@@ -45,19 +45,14 @@ func (l *SimpleLogger) Info(msg string, args ...interface{}) {
 // Error registra un mensaje de error
 func (l *SimpleLogger) Error(msg string, err error, args ...interface{}) {
 	if l.shouldLog("error") {
+		full := msg
 		if err != nil {
-			if len(args) > 0 {
-				l.errorLog.Printf(msg+": %v", append(args, err)...)
-			} else {
-				l.errorLog.Printf(msg+": %v", err)
-			}
-		} else {
-			if len(args) > 0 {
-				l.errorLog.Printf(msg, args...)
-			} else {
-				l.errorLog.Println(msg)
-			}
+			full += ": " + err.Error()
 		}
+		if len(args) > 0 {
+			full += " " + FormatArgs(args...)
+		}
+		l.errorLog.Println(full)
 	}
 }
 
@@ -65,7 +60,7 @@ func (l *SimpleLogger) Error(msg string, err error, args ...interface{}) {
 func (l *SimpleLogger) Debug(msg string, args ...interface{}) {
 	if l.shouldLog("debug") {
 		if len(args) > 0 {
-			l.debugLog.Printf(msg, args...)
+			l.debugLog.Println(msg + " " + FormatArgs(args...))
 		} else {
 			l.debugLog.Println(msg)
 		}
@@ -102,4 +97,3 @@ func FormatArgs(args ...interface{}) string {
 	}
 	return result
 }
-

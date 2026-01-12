@@ -46,10 +46,26 @@ func NewSemanticHandler(
 	}
 }
 
+// ExtractRequest representa la petición de extracción semántica
+type ExtractRequest struct {
+	Source string `json:"source"`
+}
+
 // ExtractAllSemanticInfo inicia la extracción semántica de todos los artículos
-// También acepta el parámetro opcional ?source= para filtrar por periódico
+// Acepta source desde body o query parameter (prioridad: body > query)
 func (h *SemanticHandler) ExtractAllSemanticInfo(c *gin.Context) {
-	source := strings.TrimSpace(c.Query("source"))
+	var req ExtractRequest
+	source := ""
+	
+	// Intentar leer desde body
+	if err := c.ShouldBindJSON(&req); err == nil {
+		source = strings.TrimSpace(req.Source)
+	}
+	
+	// Si no hay source en body, intentar desde query parameter
+	if source == "" {
+		source = strings.TrimSpace(c.Query("source"))
+	}
 
 	h.mu.Lock()
 	if h.isExtracting {

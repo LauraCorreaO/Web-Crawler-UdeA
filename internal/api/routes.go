@@ -26,8 +26,6 @@ func SetupRoutes(
 	router.POST("/crawl/elespectador", crawlerHandler.CrawlElEspectador)
 	router.POST("/crawl/both", crawlerHandler.CrawlAll)
 
-	router.POST("/crawl/generic", crawlerHandler.CrawlGeneric)
-
 	// Endpoints para limpieza
 	router.POST("/clean/articles", cleanHandler.CleanAllArticles)
 
@@ -58,7 +56,6 @@ func SetupRoutes(
 				"crawl_elcolombiano": "POST /crawl/elcolombiano",
 				"crawl_elespectador": "POST /crawl/elespectador",
 				"crawl_all":          "POST /crawl/both",
-				"crawl_generic":      "POST /crawl/generic",
 				"clean_articles":     "POST /clean/articles",
 				"extract_semantic":   "POST /extract/semantic",
 				"analyze_sentiment":  "POST /sentiment/analyze",
