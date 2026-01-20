@@ -72,7 +72,6 @@ func main() {
 			Timeout:        cfg.Crawler.Timeout,
 			AllowedDomains: cfg.Crawler.AllowedDomains,
 		},
-		cfg.Browser,
 	)
 
 	cleanerService := cleaner.NewCleanerService(
@@ -100,6 +99,10 @@ func main() {
 		impactScoreRepo,
 		loggerInstance,
 	)
+
+	if err != nil {
+		log.Fatal("Error login Twitter:", err)
+	}
 
 	// 7. Crear handlers
 	crawlerHandler := handlers.NewCrawlerHandler(crawlerService, loggerInstance)

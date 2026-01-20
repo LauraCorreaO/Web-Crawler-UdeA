@@ -2,13 +2,13 @@ package crawler
 
 import (
 	"context"
-	"crawler/internal/config"
-	"crawler/internal/domain"
-	"crawler/internal/repository"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"crawler/internal/domain"
+	"crawler/internal/repository"
 
 	"github.com/gocolly/colly/v2"
 )
@@ -74,10 +74,9 @@ func normalizeWord(word string) string {
 }
 
 type CrawlerService struct {
-	articleRepo   repository.ArticleRepository
-	logger        Logger
-	config        CrawlerConfig
-	browserConfig config.BrowserConfig
+	articleRepo repository.ArticleRepository
+	logger      Logger
+	config      CrawlerConfig
 }
 
 // Logger interface para logging
@@ -111,13 +110,11 @@ func NewCrawlerService(
 	articleRepo repository.ArticleRepository,
 	logger Logger,
 	config CrawlerConfig,
-	browserConfig config.BrowserConfig,
 ) *CrawlerService {
 	return &CrawlerService{
-		articleRepo:   articleRepo,
-		logger:        logger,
-		config:        config,
-		browserConfig: browserConfig,
+		articleRepo: articleRepo,
+		logger:      logger,
+		config:      config,
 	}
 }
 

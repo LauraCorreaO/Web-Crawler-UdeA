@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 )
 
-// CleanerService maneja la lógica de limpieza de artículos
 type CleanerService struct {
 	articleRepo        repository.ArticleRepository
 	cleanedArticleRepo repository.CleanedArticleRepository
@@ -313,6 +312,9 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 		return time.Now()
 	}
 
+	// Normalizar el string: remover espacios extra, días de la semana, etc.
+	dateStr = s.normalizeDateString(dateStr)
+
 	// Lista de formatos de fecha comunes en periódicos colombianos
 	dateFormats := []string{
 		time.RFC3339,           // "2006-01-02T15:04:05Z07:00"
@@ -322,14 +324,18 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 		"2006-01-02",           // Solo fecha
 		"02/01/2006",           // DD/MM/YYYY
 		"02-01-2006",           // DD-MM-YYYY
+		"02.01.2006",           // DD.MM.YYYY
 		"01/02/2006",           // MM/DD/YYYY (formato americano)
 		"2006/01/02",           // YYYY/MM/DD
+		"02/01/2006 15:04",     // DD/MM/YYYY HH:MM
+		"02.01.2006 15:04",     // DD.MM.YYYY HH:MM
 		"02 de enero de 2006",  // Formato en español
 		"2 de enero de 2006",   // Sin cero inicial
 		"02 de Enero de 2006",  // Con mayúscula
 		"02 enero 2006",        // Sin "de"
 		"02 ene 2006",          // Mes abreviado
 		"02 ene. 2006",         // Mes abreviado con punto
+		"02/01/2006 15:04:05",  // DD/MM/YYYY HH:MM:SS
 	}
 
 	// Intentar parsear con cada formato
@@ -339,7 +345,12 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 		}
 	}
 
-	// Si tiene formato "DD de MMMM de YYYY" más específico
+	// Intentar parsear con formatos que incluyen hora y AM/PM
+	if t := s.parseDateWithTime(dateStr); !t.IsZero() {
+		return t
+	}
+
+	// Formato "DD de MMMM de YYYY" (con o sin día de la semana, con o sin hora)
 	spanishMonthRegex := regexp.MustCompile(`(\d{1,2})\s+de\s+(\w+)\s+de\s+(\d{4})`)
 	if matches := spanishMonthRegex.FindStringSubmatch(dateStr); len(matches) == 4 {
 		day := matches[1]
@@ -353,18 +364,191 @@ func (s *CleanerService) normalizeDate(dateStr string) time.Time {
 		}
 
 		if month, ok := months[monthStr]; ok {
-			dateStr := fmt.Sprintf("%s-%s-%s", year, month, day)
+			dateStrNormalized := fmt.Sprintf("%s-%s-%s", year, month, day)
 			if len(day) == 1 {
-				dateStr = fmt.Sprintf("%s-%s-0%s", year, month, day)
+				dateStrNormalized = fmt.Sprintf("%s-%s-0%s", year, month, day)
 			}
-			if t, err := time.Parse("2006-01-02", dateStr); err == nil {
+			if t, err := time.Parse("2006-01-02", dateStrNormalized); err == nil {
 				return t
 			}
 		}
 	}
 
+	// Formato "MMM DD, YYYY" o "DD MMM, YYYY" (mes abreviado en inglés o español)
+	if t := s.parseDateWithAbbreviatedMonth(dateStr); !t.IsZero() {
+		return t
+	}
+
 	// Si no se puede parsear, retornar fecha actual
 	return time.Now()
+}
+
+// normalizeDateString limpia y normaliza el string de fecha antes de parsear
+func (s *CleanerService) normalizeDateString(dateStr string) string {
+	// Remover días de la semana al inicio
+	daysOfWeek := []string{
+		"lunes,", "martes,", "miércoles,", "miercoles,", "jueves,", "viernes,", "sábado,", "sabado,", "domingo,",
+		"Lunes,", "Martes,", "Miércoles,", "Miercoles,", "Jueves,", "Viernes,", "Sábado,", "Sabado,", "Domingo,",
+	}
+	for _, day := range daysOfWeek {
+		if strings.HasPrefix(dateStr, day) {
+			dateStr = strings.TrimPrefix(dateStr, day)
+			dateStr = strings.TrimSpace(dateStr)
+		}
+	}
+
+	// Remover timezones comunes (COT, GMT, etc.)
+	timezoneRegex := regexp.MustCompile(`\s+(COT|GMT|UTC|EST|PST)[\s-]?`)
+	dateStr = timezoneRegex.ReplaceAllString(dateStr, " ")
+
+	// Remover "h" antes de timezone (ej: "4:38 h COT")
+	hRegex := regexp.MustCompile(`\s+h\s+`)
+	dateStr = hRegex.ReplaceAllString(dateStr, " ")
+
+	// Normalizar espacios múltiples
+	spaceRegex := regexp.MustCompile(`\s+`)
+	dateStr = spaceRegex.ReplaceAllString(dateStr, " ")
+
+	// Normalizar espacios alrededor de guiones y barras
+	dateStr = strings.ReplaceAll(dateStr, " / ", "/")
+	dateStr = strings.ReplaceAll(dateStr, "/ ", "/")
+	dateStr = strings.ReplaceAll(dateStr, " /", "/")
+	dateStr = strings.ReplaceAll(dateStr, " - ", "-")
+	dateStr = strings.ReplaceAll(dateStr, "- ", "-")
+	dateStr = strings.ReplaceAll(dateStr, " -", "-")
+
+	// Normalizar espacios alrededor de puntos
+	dateStr = regexp.MustCompile(`\s*\.\s*`).ReplaceAllString(dateStr, ".")
+	// Pero mantener espacios después de punto si es abreviatura de mes (ej: "ene. 15")
+	dateStr = regexp.MustCompile(`(ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)\.\s+`).ReplaceAllStringFunc(dateStr, func(match string) string {
+		return strings.ReplaceAll(match, ". ", ".")
+	})
+
+	return strings.TrimSpace(dateStr)
+}
+
+// parseDateWithTime intenta parsear fechas que incluyen hora con AM/PM
+func (s *CleanerService) parseDateWithTime(dateStr string) time.Time {
+	// Normalizar AM/PM
+	normalized := strings.ToLower(dateStr)
+	normalized = strings.ReplaceAll(normalized, "a. m.", "am")
+	normalized = strings.ReplaceAll(normalized, "p. m.", "pm")
+	normalized = strings.ReplaceAll(normalized, "a.m.", "am")
+	normalized = strings.ReplaceAll(normalized, "p.m.", "pm")
+	normalized = strings.ReplaceAll(normalized, " am", "am")
+	normalized = strings.ReplaceAll(normalized, " pm", "pm")
+
+	// Formatos con hora AM/PM
+	formatsWithTime := []string{
+		"02/01/2006 - 15:04", // DD/MM/YYYY - HH:MM
+		"02/01/2006 15:04",   // DD/MM/YYYY HH:MM
+		"02.01.2006 15:04",   // DD.MM.YYYY HH:MM
+		"2/1/2006 3:04pm",    // D/M/YYYY H:MMpm
+		"02/01/2006 03:04pm", // DD/MM/YYYY HH:MMpm
+		"02/01/2006 15:04pm", // DD/MM/YYYY HH:MMpm (24h + pm)
+		"01/02/2006 3:04pm",  // MM/DD/YYYY H:MMpm
+		"01/02/2006 03:04pm", // MM/DD/YYYY HH:MMpm
+	}
+
+	for _, format := range formatsWithTime {
+		if t, err := time.Parse(format, normalized); err == nil {
+			return t
+		}
+	}
+
+	// Formato "DD de MMMM de YYYY, H:MM a.m./p.m."
+	spanishDateWithTimeRegex := regexp.MustCompile(`(\d{1,2})\s+de\s+(\w+)\s+de\s+(\d{4}),\s+(\d{1,2}):(\d{2})\s+(am|pm)`)
+	if matches := spanishDateWithTimeRegex.FindStringSubmatch(normalized); len(matches) == 7 {
+		if t := s.parseSpanishDateWithTime(matches[1], matches[2], matches[3], matches[4], matches[5], matches[6]); !t.IsZero() {
+			return t
+		}
+	}
+
+	return time.Time{}
+}
+
+// parseDateWithAbbreviatedMonth parsea formatos como "ene 15, 2026" o "14 Ene, 2026"
+func (s *CleanerService) parseDateWithAbbreviatedMonth(dateStr string) time.Time {
+	// Meses abreviados en español
+	spanishMonths := map[string]string{
+		"ene": "01", "feb": "02", "mar": "03", "abr": "04", "may": "05", "jun": "06",
+		"jul": "07", "ago": "08", "sep": "09", "oct": "10", "nov": "11", "dic": "12",
+		"ene.": "01", "feb.": "02", "mar.": "03", "abr.": "04", "may.": "05", "jun.": "06",
+		"jul.": "07", "ago.": "08", "sep.": "09", "oct.": "10", "nov.": "11", "dic.": "12",
+	}
+
+	// Formato "MMM DD, YYYY" (ej: "ene 15, 2026")
+	monthFirstRegex := regexp.MustCompile(`(\w+\.?)\s+(\d{1,2}),\s+(\d{4})`)
+	if matches := monthFirstRegex.FindStringSubmatch(strings.ToLower(dateStr)); len(matches) == 4 {
+		monthAbbr := matches[1]
+		day := matches[2]
+		year := matches[3]
+
+		if month, ok := spanishMonths[monthAbbr]; ok {
+			if len(day) == 1 {
+				day = "0" + day
+			}
+			dateStrNormalized := fmt.Sprintf("%s-%s-%s", year, month, day)
+			if t, err := time.Parse("2006-01-02", dateStrNormalized); err == nil {
+				return t
+			}
+		}
+	}
+
+	// Formato "DD MMM, YYYY" (ej: "14 Ene, 2026")
+	dayFirstRegex := regexp.MustCompile(`(\d{1,2})\s+(\w+\.?),?\s+(\d{4})`)
+	if matches := dayFirstRegex.FindStringSubmatch(strings.ToLower(dateStr)); len(matches) == 4 {
+		day := matches[1]
+		monthAbbr := matches[2]
+		year := matches[3]
+
+		if month, ok := spanishMonths[monthAbbr]; ok {
+			if len(day) == 1 {
+				day = "0" + day
+			}
+			dateStrNormalized := fmt.Sprintf("%s-%s-%s", year, month, day)
+			if t, err := time.Parse("2006-01-02", dateStrNormalized); err == nil {
+				return t
+			}
+		}
+	}
+
+	return time.Time{}
+}
+
+// parseSpanishDateWithTime parsea fecha en español con hora y AM/PM
+func (s *CleanerService) parseSpanishDateWithTime(day, monthStr, year, hour, minute, ampm string) time.Time {
+	months := map[string]string{
+		"enero": "01", "febrero": "02", "marzo": "03", "abril": "04",
+		"mayo": "05", "junio": "06", "julio": "07", "agosto": "08",
+		"septiembre": "09", "octubre": "10", "noviembre": "11", "diciembre": "12",
+	}
+
+	monthStr = strings.ToLower(monthStr)
+	month, ok := months[monthStr]
+	if !ok {
+		return time.Time{}
+	}
+
+	if len(day) == 1 {
+		day = "0" + day
+	}
+
+	// Convertir hora a formato 24h
+	h := 0
+	fmt.Sscanf(hour, "%d", &h)
+	if ampm == "pm" && h != 12 {
+		h += 12
+	} else if ampm == "am" && h == 12 {
+		h = 0
+	}
+
+	dateStrNormalized := fmt.Sprintf("%s-%s-%s %02d:%s:00", year, month, day, h, minute)
+	if t, err := time.Parse("2006-01-02 15:04:05", dateStrNormalized); err == nil {
+		return t
+	}
+
+	return time.Time{}
 }
 
 // detectLanguage detecta el idioma del texto basado en palabras comunes
@@ -448,9 +632,9 @@ func (s *CleanerService) generateContentHash(url, title, text string) string {
 func (s *CleanerService) normalizeSource(source, url string) string {
 	// Nombres válidos de portales
 	validSources := map[string]bool{
-		"El Tiempo":      true,
-		"El Colombiano":  true,
-		"El Espectador":  true,
+		"El Tiempo":     true,
+		"El Colombiano": true,
+		"El Espectador": true,
 	}
 
 	// Si el source ya es un nombre válido, retornarlo
@@ -460,11 +644,11 @@ func (s *CleanerService) normalizeSource(source, url string) string {
 
 	// Mapeo de dominios a nombres de portales
 	domainToSource := map[string]string{
-		"eltiempo.com":     "El Tiempo",
-		"www.eltiempo.com": "El Tiempo",
-		"elcolombiano.com": "El Colombiano",
+		"eltiempo.com":         "El Tiempo",
+		"www.eltiempo.com":     "El Tiempo",
+		"elcolombiano.com":     "El Colombiano",
 		"www.elcolombiano.com": "El Colombiano",
-		"elespectador.com": "El Espectador",
+		"elespectador.com":     "El Espectador",
 		"www.elespectador.com": "El Espectador",
 	}
 
