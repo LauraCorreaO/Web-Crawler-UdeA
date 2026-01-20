@@ -27,9 +27,9 @@ func (r *cleanedArticleRepository) Save(ctx context.Context, article *domain.Cle
 	if article.ContentHash == "" {
 		return fmt.Errorf("content_hash es requerido")
 	}
-	
+
 	article.CleanedAt = time.Now()
-	
+
 	// Verificar si ya existe
 	exists, err := r.ExistsByHash(ctx, article.ContentHash)
 	if err != nil {
@@ -38,7 +38,7 @@ func (r *cleanedArticleRepository) Save(ctx context.Context, article *domain.Cle
 	if exists {
 		return fmt.Errorf("artículo duplicado (hash: %s)", article.ContentHash)
 	}
-	
+
 	_, err = r.collection.InsertOne(ctx, article)
 	return err
 }
@@ -47,13 +47,13 @@ func (r *cleanedArticleRepository) SaveOrUpdate(ctx context.Context, article *do
 	if article.ContentHash == "" {
 		return fmt.Errorf("content_hash es requerido")
 	}
-	
+
 	article.CleanedAt = time.Now()
-	
+
 	filter := bson.M{"content_hash": article.ContentHash}
 	update := bson.M{"$set": article}
 	opts := options.Update().SetUpsert(true)
-	
+
 	_, err := r.collection.UpdateOne(ctx, filter, update, opts)
 	return err
 }
@@ -83,20 +83,67 @@ func (r *cleanedArticleRepository) FindBySource(ctx context.Context, source stri
 	if source != "" {
 		filter["source"] = source
 	}
-	
+
 	opts := options.Find().SetLimit(int64(limit)).SetSort(bson.M{"cleaned_at": -1})
-	
+
 	cursor, err := r.collection.Find(ctx, filter, opts)
 	if err != nil {
 		return nil, err
 	}
 	defer cursor.Close(ctx)
-	
+
 	var articles []*domain.CleanedArticle
 	if err := cursor.All(ctx, &articles); err != nil {
 		return nil, err
 	}
-	
+
+	return articles, nil
+}
+
+func (r *cleanedArticleRepository) FindByTheme(ctx context.Context, theme string, limit int) ([]*domain.CleanedArticle, error) {
+	filter := bson.M{}
+	if theme != "" {
+		filter["tema"] = theme
+	}
+
+	opts := options.Find().SetLimit(int64(limit)).SetSort(bson.M{"cleaned_at": -1})
+
+	cursor, err := r.collection.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+
+	var articles []*domain.CleanedArticle
+	if err := cursor.All(ctx, &articles); err != nil {
+		return nil, err
+	}
+
+	return articles, nil
+}
+
+func (r *cleanedArticleRepository) FindBySourceAndTheme(ctx context.Context, source, theme string, limit int) ([]*domain.CleanedArticle, error) {
+	filter := bson.M{}
+	if source != "" {
+		filter["source"] = source
+	}
+	if theme != "" {
+		filter["tema"] = theme
+	}
+
+	opts := options.Find().SetLimit(int64(limit)).SetSort(bson.M{"cleaned_at": -1})
+
+	cursor, err := r.collection.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+
+	var articles []*domain.CleanedArticle
+	if err := cursor.All(ctx, &articles); err != nil {
+		return nil, err
+	}
+
 	return articles, nil
 }
 
@@ -105,18 +152,18 @@ func (r *cleanedArticleRepository) GetAll(ctx context.Context, limit, skip int) 
 		SetLimit(int64(limit)).
 		SetSkip(int64(skip)).
 		SetSort(bson.M{"cleaned_at": -1})
-	
+
 	cursor, err := r.collection.Find(ctx, bson.M{}, opts)
 	if err != nil {
 		return nil, err
 	}
 	defer cursor.Close(ctx)
-	
+
 	var articles []*domain.CleanedArticle
 	if err := cursor.All(ctx, &articles); err != nil {
 		return nil, err
 	}
-	
+
 	return articles, nil
 }
 
@@ -132,22 +179,21 @@ func (r *cleanedArticleRepository) GetRandom(ctx context.Context) (*domain.Clean
 	pipeline := []bson.M{
 		{"$sample": bson.M{"size": 1}},
 	}
-	
+
 	cursor, err := r.collection.Aggregate(ctx, pipeline)
 	if err != nil {
 		return nil, err
 	}
 	defer cursor.Close(ctx)
-	
+
 	var articles []domain.CleanedArticle
 	if err := cursor.All(ctx, &articles); err != nil {
 		return nil, err
 	}
-	
+
 	if len(articles) == 0 {
 		return nil, fmt.Errorf("no hay artículos en raw_articles")
 	}
-	
+
 	return &articles[0], nil
 }
-

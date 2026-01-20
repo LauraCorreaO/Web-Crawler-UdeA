@@ -199,3 +199,10 @@ func extractField(jsonText, field string) string {
 	return result
 }
 
+// ExtractEntities extrae entidades usando Gemini
+// Por ahora retorna error (no implementado para Gemini, usar BART)
+func (c *GeminiClient) ExtractEntities(text string) (*ExtractedEntities, error) {
+	// Gemini no está optimizado para extracción de entidades estructuradas
+	// Se recomienda usar BART para esta tarea
+	return nil, fmt.Errorf("extraction de entidades no implementada para Gemini, usar BART")
+}

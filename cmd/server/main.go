@@ -53,12 +53,42 @@ func main() {
 	sentimentAnalysisRepo := mongo.NewSentimentAnalysisRepository(dbClient, cfg.Database.Database, semanticArticleRepo)
 	impactScoreRepo := mongo.NewImpactScoreRepository(dbClient, cfg.Database.Database, semanticArticleRepo)
 
-	// 5. Inicializar cliente AI
-	aiClient, err := ai.NewGeminiClient(cfg.AI.APIKey, cfg.AI.Model, cfg.AI.Timeout)
-	if err != nil {
-		log.Fatal("Error inicializando cliente AI:", err)
+	// 5. Inicializar cliente AI (BART como principal, Gemini como fallback)
+	var aiClient ai.Client
+	var bartClient *ai.BARTClient
+	var geminiClient *ai.GeminiClient
+
+	// Intentar crear cliente BART primero si está habilitado
+	if cfg.AI.BARTEnabled {
+		bartClient = ai.NewBARTClient(cfg.AI.BARTServiceURL, cfg.AI.BARTTimeout)
+		// Verificar que el servicio esté disponible
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = bartClient.Health(ctx)
+		cancel()
+		if err == nil {
+			loggerInstance.Info("Cliente BART inicializado correctamente", "url", cfg.AI.BARTServiceURL)
+			aiClient = bartClient // Usar BART como cliente principal
+		} else {
+			loggerInstance.Info("BART no disponible, usando Gemini como fallback", "error", err)
+			bartClient = nil // Deshabilitar BART si no está disponible
+		}
 	}
-	defer aiClient.Close()
+
+	// Si BART no está habilitado o no está disponible, usar Gemini
+	if aiClient == nil {
+		if cfg.AI.APIKey == "" {
+			loggerInstance.Info("BART deshabilitado y sin API key de Gemini, continuando sin cliente AI")
+		} else {
+			geminiClient, err = ai.NewGeminiClient(cfg.AI.APIKey, cfg.AI.Model, cfg.AI.Timeout)
+			if err != nil {
+				loggerInstance.Info("Error inicializando Gemini, continuando sin cliente AI", "error", err)
+			} else {
+				defer geminiClient.Close()
+				aiClient = geminiClient
+				loggerInstance.Info("Cliente Gemini inicializado como fallback")
+			}
+		}
+	}
 
 	// 6. Crear servicios
 	crawlerService := crawler.NewCrawlerService(
@@ -72,12 +102,12 @@ func main() {
 			Timeout:        cfg.Crawler.Timeout,
 			AllowedDomains: cfg.Crawler.AllowedDomains,
 		},
-		cfg.Browser,
 	)
 
 	cleanerService := cleaner.NewCleanerService(
 		articleRepo,
 		cleanedArticleRepo,
+		bartClient, // Pasar cliente BART para clasificación de temas
 		loggerInstance,
 	)
 
@@ -100,6 +130,10 @@ func main() {
 		impactScoreRepo,
 		loggerInstance,
 	)
+
+	if err != nil {
+		log.Fatal("Error login Twitter:", err)
+	}
 
 	// 7. Crear handlers
 	crawlerHandler := handlers.NewCrawlerHandler(crawlerService, loggerInstance)

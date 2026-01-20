@@ -72,26 +72,70 @@ func (s *SemanticService) ExtractSemanticInfo(
 
 	fullText := strings.ToLower(cleanedArticle.Title + " " + cleanedArticle.Text)
 
-	// Extraer entidades usando reglas
-	semantic.Researchers = s.extractResearchers(fullText)
-	semantic.ResearchGroups = s.extractResearchGroups(fullText)
-	semantic.Faculties = s.extractFaculties(fullText)
-	semantic.Centers = s.extractCenters(fullText)
+	// Determinar si es artículo sobre investigación (para filtrar extracción de entidades)
+	isResearchTheme := cleanedArticle.Tema == "Investigación"
+	hasResearchKeywords := s.hasResearchKeywords(fullText)
+	shouldUseAIForEntities := isResearchTheme || hasResearchKeywords
+
+	// Intentar extraer entidades usando BART generativo (si está disponible y es sobre investigación)
+	entitiesExtracted := false
+	if s.aiClient != nil && shouldUseAIForEntities {
+		entities, err := s.aiClient.ExtractEntities(cleanedArticle.Text)
+		if err == nil && entities != nil {
+			// Usar entidades extraídas por BART generativo (tienen contexto semántico validado)
+			semantic.Researchers = entities.Researchers
+			semantic.ResearchGroups = entities.ResearchGroups
+			semantic.Faculties = entities.Faculties
+			semantic.Centers = entities.Centers
+			semantic.Organizations = entities.Organizations
+			semantic.Populations = entities.Populations
+			entitiesExtracted = true
+			s.logger.Debug("Entidades extraídas con BART generativo", "url", cleanedArticle.URL)
+		} else {
+			s.logger.Debug("Error en BART generativo, usando regex como fallback", "error", err)
+		}
+	}
+
+	// Fallback a regex si no se usó AI o si no es sobre investigación
+	if !entitiesExtracted {
+		if shouldUseAIForEntities {
+			// Si es investigación pero AI falló, usar regex mejorado
+			semantic.Researchers = s.extractResearchers(fullText)
+			semantic.ResearchGroups = s.extractResearchGroups(fullText)
+			semantic.Faculties = s.extractFaculties(fullText)
+			semantic.Centers = s.extractCenters(fullText)
+			semantic.Organizations = s.extractOrganizations(fullText)
+			semantic.Populations = s.extractPopulations(fullText)
+		} else {
+			// Si NO es sobre investigación, dejar campos vacíos (evitar falsos positivos)
+			semantic.Researchers = []string{}
+			semantic.ResearchGroups = []string{}
+			semantic.Faculties = []string{}
+			semantic.Centers = []string{}
+			semantic.Organizations = []string{}
+			semantic.Populations = []string{}
+			s.logger.Debug("No es investigación, campos de entidades vacíos", "tema", cleanedArticle.Tema)
+		}
+	}
+
+	// Campos que no dependen de AI (siempre usar regex)
 	semantic.ScientificAreas = s.extractScientificAreas(fullText)
-	semantic.Organizations = s.extractOrganizations(fullText)
-	semantic.Populations = s.extractPopulations(fullText)
 	semantic.Categories = s.classifyArticle(fullText)
 
 	// Identificar vínculo con UdeA
 	semantic.UdeALink = s.identifyUdeALink(fullText, semantic)
 
-	// Extraer información de investigación usando AI
-	researchInfo, err := s.aiClient.ExtractResearchInfo(cleanedArticle.Text)
-	if err != nil {
-		s.logger.Error("Error extrayendo información de investigación", err, "url", cleanedArticle.URL)
-		// Continuar sin información de AI
+	// Extraer información de investigación usando AI (si está disponible)
+	if s.aiClient != nil {
+		researchInfo, err := s.aiClient.ExtractResearchInfo(cleanedArticle.Text)
+		if err != nil {
+			s.logger.Error("Error extrayendo información de investigación", err, "url", cleanedArticle.URL)
+			// Continuar sin información de AI
+		} else {
+			semantic.ResearchInfo = s.parseResearchInfo(researchInfo)
+		}
 	} else {
-		semantic.ResearchInfo = s.parseResearchInfo(researchInfo)
+		s.logger.Debug("Cliente AI no disponible, saltando extracción de investigación")
 	}
 
 	return semantic, nil
@@ -99,26 +143,48 @@ func (s *SemanticService) ExtractSemanticInfo(
 
 // ExtractAllSemanticInfo procesa todos los artículos limpiados
 func (s *SemanticService) ExtractAllSemanticInfo(ctx context.Context) (*ExtractResult, error) {
-	return s.ExtractBySource(ctx, "")
+	return s.ExtractBySource(ctx, "", "")
 }
 
 // ExtractBySource procesa artículos limpiados de un periódico específico
 // Si source está vacío, procesa todos los artículos
-func (s *SemanticService) ExtractBySource(ctx context.Context, source string) (*ExtractResult, error) {
+// Si theme está vacío o es "Investigación", filtra por tema="Investigación" por defecto
+// Si theme es "all", procesa todos los temas sin filtrar
+// Si theme tiene otro valor, usa ese tema para filtrar
+func (s *SemanticService) ExtractBySource(ctx context.Context, source string, theme string) (*ExtractResult, error) {
 	startTime := time.Now()
 	result := &ExtractResult{
 		Errors: []error{},
 	}
 
-	// Obtener artículos limpiados filtrados por source
+	// Si theme está vacío, usar "Investigación" por defecto
+	useThemeFilter := true
+	if theme == "" {
+		theme = "Investigación"
+	} else if theme == "all" {
+		useThemeFilter = false
+	}
+
+	// Obtener artículos limpiados filtrados por source y/o theme
 	var articles []*domain.CleanedArticle
 	var err error
-	if source != "" {
-		articles, err = s.cleanedArticleRepo.FindBySource(ctx, source, 10000)
-		s.logger.Info("Iniciando extracción semántica", "source", source, "total", len(articles))
+	if useThemeFilter {
+		if source != "" {
+			articles, err = s.cleanedArticleRepo.FindBySourceAndTheme(ctx, source, theme, 10000)
+			s.logger.Info("Iniciando extracción semántica", "source", source, "theme", theme, "total", len(articles))
+		} else {
+			articles, err = s.cleanedArticleRepo.FindByTheme(ctx, theme, 10000)
+			s.logger.Info("Iniciando extracción semántica", "theme", theme, "total", len(articles))
+		}
 	} else {
-		articles, err = s.cleanedArticleRepo.GetAll(ctx, 10000, 0)
-		s.logger.Info("Iniciando extracción semántica", "total", len(articles))
+		// No filtrar por tema (theme="all")
+		if source != "" {
+			articles, err = s.cleanedArticleRepo.FindBySource(ctx, source, 10000)
+			s.logger.Info("Iniciando extracción semántica", "source", source, "total", len(articles))
+		} else {
+			articles, err = s.cleanedArticleRepo.GetAll(ctx, 10000, 0)
+			s.logger.Info("Iniciando extracción semántica", "total", len(articles))
+		}
 	}
 
 	if err != nil {
@@ -554,4 +620,20 @@ func (s *SemanticService) identifyUdeALink(text string, semantic *domain.Semanti
 	}
 
 	return link
+}
+
+// hasResearchKeywords verifica si el texto contiene keywords de investigación
+func (s *SemanticService) hasResearchKeywords(text string) bool {
+	keywords := []string{
+		"investigación", "estudio", "publicación científica",
+		"investigador", "investigadora", "hallazgo", "resultado",
+		"proyecto de investigación", "artículo científico", "publicación",
+		"grupo de investigación", "investigativa", "investigativo",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
 }

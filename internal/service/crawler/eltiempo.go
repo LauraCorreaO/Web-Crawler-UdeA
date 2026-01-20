@@ -56,9 +56,15 @@ func (c *ElTiempoCrawler) GetArticleURLsWithRod(keyword string, logger Logger) (
 
 	c.reset()
 
-	// Configurar el navegador
+	// Configurar el navegador sin leakless para evitar bloqueos de antivirus
 	path, _ := launcher.LookPath()
-	u := launcher.New().Bin(path).Headless(true).MustLaunch()
+	u := launcher.New().
+		Bin(path).
+		Headless(true).
+		Leakless(false).
+		NoSandbox(true).
+		Set("disable-blink-features", "AutomationControlled").
+		MustLaunch()
 	browser := rod.New().ControlURL(u).MustConnect()
 	defer browser.MustClose()
 

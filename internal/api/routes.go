@@ -25,7 +25,13 @@ func SetupRoutes(
 	router.POST("/crawl/elcolombiano", crawlerHandler.CrawlElColombiano)
 	router.POST("/crawl/elespectador", crawlerHandler.CrawlElEspectador)
 	router.POST("/crawl/both", crawlerHandler.CrawlAll)
-
+	router.POST("/crawl/udea", crawlerHandler.CrawlUdeA)
+	router.POST("/crawl/semana", crawlerHandler.CrawlSemana)
+	router.POST("/crawl/infobae", crawlerHandler.CrawlInfobae)
+	router.POST("/crawl/teleantioquia", crawlerHandler.CrawlTeleantioquia)
+	router.POST("/crawl/larepublica", crawlerHandler.CrawlLaRepublica)
+	router.POST("/crawl/caracol", crawlerHandler.CrawlCaracol)
+	router.POST("/crawl/bluradio", crawlerHandler.CrawlBluRadio)
 	// Endpoints para limpieza
 	router.POST("/clean/articles", cleanHandler.CleanAllArticles)
 

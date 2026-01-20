@@ -16,7 +16,6 @@ type Config struct {
 	Database DatabaseConfig
 	AI       AIConfig
 	Crawler  CrawlerConfig
-	Browser  BrowserConfig
 	LogLevel string
 }
 
@@ -39,9 +38,12 @@ type DatabaseConfig struct {
 
 // AIConfig configuración del cliente AI
 type AIConfig struct {
-	APIKey  string
-	Model   string
-	Timeout time.Duration
+	APIKey         string
+	Model          string
+	Timeout        time.Duration
+	BARTServiceURL string        // URL del servicio Python BART
+	BARTEnabled    bool          // Si BART está habilitado (por defecto usa BART si está habilitado)
+	BARTTimeout    time.Duration // Timeout para peticiones BART
 }
 
 // CrawlerConfig configuración del crawler
@@ -52,13 +54,6 @@ type CrawlerConfig struct {
 	MaxArticles    int
 	Timeout        time.Duration
 	AllowedDomains []string
-}
-
-// BrowserConfig contiene la configuración del headless browser
-type BrowserConfig struct {
-	Timeout  time.Duration // Timeout para operaciones del browser
-	Headless bool          // Modo headless (siempre true para Rod)
-	WaitTime time.Duration // Tiempo de espera para que JS cargue
 }
 
 // Load carga la configuración desde variables de entorno
@@ -79,9 +74,12 @@ func Load() (*Config, error) {
 			Database: getEnv("MONGODB_DATABASE", "crawler_db"),
 		},
 		AI: AIConfig{
-			APIKey:  getEnv("GEMINI_API_KEY", ""),
-			Model:   getEnv("GEMINI_MODEL", "gemini-2.0-flash-lite"),
-			Timeout: getDurationEnv("GEMINI_TIMEOUT", 30*time.Second),
+			APIKey:         getEnv("GEMINI_API_KEY", ""),
+			Model:          getEnv("GEMINI_MODEL", "gemini-2.0-flash-lite"),
+			Timeout:        getDurationEnv("GEMINI_TIMEOUT", 30*time.Second),
+			BARTServiceURL: getEnv("BART_SERVICE_URL", "http://localhost:8000"),
+			BARTEnabled:    getEnv("BART_ENABLED", "false") == "true",
+			BARTTimeout:    getDurationEnv("BART_TIMEOUT", 30*time.Second),
 		},
 		Crawler: CrawlerConfig{
 			UserAgent:      getEnv("CRAWLER_USER_AGENT", "Mozilla/5.0 (compatible; Googlebot/2.1)"),
@@ -90,11 +88,6 @@ func Load() (*Config, error) {
 			MaxArticles:    getIntEnv("CRAWLER_MAX_ARTICLES", 300),
 			Timeout:        getDurationEnv("CRAWLER_TIMEOUT", 30*time.Second),
 			AllowedDomains: []string{}, // Se configura por crawler específico
-		},
-		Browser: BrowserConfig{
-			Timeout:  getDurationEnv("BROWSER_TIMEOUT", 60*time.Second),
-			Headless: true, // Rod siempre usa headless
-			WaitTime: getDurationEnv("BROWSER_WAIT_TIME", 3*time.Second),
 		},
 		LogLevel: getEnv("LOG_LEVEL", "info"),
 	}

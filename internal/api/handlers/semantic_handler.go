@@ -49,22 +49,31 @@ func NewSemanticHandler(
 // ExtractRequest representa la petición de extracción semántica
 type ExtractRequest struct {
 	Source string `json:"source"`
+	Theme  string `json:"theme"`
 }
 
 // ExtractAllSemanticInfo inicia la extracción semántica de todos los artículos
-// Acepta source desde body o query parameter (prioridad: body > query)
+// Acepta source y theme desde body o query parameter (prioridad: body > query)
+// Si theme está vacío o no se especifica, filtra por "Investigación" por defecto
+// Para procesar todos los temas, usar theme="all"
 func (h *SemanticHandler) ExtractAllSemanticInfo(c *gin.Context) {
 	var req ExtractRequest
 	source := ""
-	
+	theme := ""
+
 	// Intentar leer desde body
 	if err := c.ShouldBindJSON(&req); err == nil {
 		source = strings.TrimSpace(req.Source)
+		theme = strings.TrimSpace(req.Theme)
 	}
-	
+
 	// Si no hay source en body, intentar desde query parameter
 	if source == "" {
 		source = strings.TrimSpace(c.Query("source"))
+	}
+	// Si no hay theme en body, intentar desde query parameter
+	if theme == "" {
+		theme = strings.TrimSpace(c.Query("theme"))
 	}
 
 	h.mu.Lock()
@@ -86,28 +95,34 @@ func (h *SemanticHandler) ExtractAllSemanticInfo(c *gin.Context) {
 	}()
 
 	message := "Iniciando extracción semántica de artículos"
-	if source != "" {
+	if source != "" && theme != "" && theme != "all" {
+		message = fmt.Sprintf("Iniciando extracción semántica de artículos de %s con tema %s", source, theme)
+	} else if source != "" {
 		message = fmt.Sprintf("Iniciando extracción semántica de artículos de %s", source)
+	} else if theme != "" && theme != "all" {
+		message = fmt.Sprintf("Iniciando extracción semántica de artículos con tema %s", theme)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "iniciado",
 		"message": message,
 		"source":  source,
+		"theme":   theme,
 	})
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 		defer cancel()
 
-		result, err := h.semanticService.ExtractBySource(ctx, source)
+		result, err := h.semanticService.ExtractBySource(ctx, source, theme)
 		if err != nil {
-			h.logger.Error("Error durante la extracción semántica", err, "source", source)
+			h.logger.Error("Error durante la extracción semántica", err, "source", source, "theme", theme)
 			return
 		}
 
 		h.logger.Info("Extracción semántica completada",
 			"source", source,
+			"theme", theme,
 			"processed", result.TotalProcessed,
 			"extracted", result.TotalExtracted,
 			"errors", len(result.Errors))

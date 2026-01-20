@@ -49,6 +49,12 @@ type CleanedArticleRepository interface {
 	// FindBySource busca artículos limpiados por fuente
 	FindBySource(ctx context.Context, source string, limit int) ([]*domain.CleanedArticle, error)
 
+	// FindByTheme busca artículos limpiados por tema
+	FindByTheme(ctx context.Context, theme string, limit int) ([]*domain.CleanedArticle, error)
+
+	// FindBySourceAndTheme busca artículos limpiados por fuente y tema
+	FindBySourceAndTheme(ctx context.Context, source, theme string, limit int) ([]*domain.CleanedArticle, error)
+
 	// GetAll obtiene todos los artículos limpiados
 	GetAll(ctx context.Context, limit, skip int) ([]*domain.CleanedArticle, error)
 
