@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"crawler/internal/domain"
 	"crawler/internal/repository"
 	"crawler/internal/service/impact"
 	"crawler/internal/service/semantic"
@@ -185,24 +184,7 @@ func (h *SemanticHandler) ExtractSemanticSingle(c *gin.Context) {
 		return
 	}
 
-	// Calcular y guardar impact score
-	h.logger.Info("Calculando Impact Score", "hash", req.ContentHash)
-	impactScore, err := h.impactService.CalculateImpactScore(ctx, semanticArticle)
-	if err != nil {
-		h.logger.Error("Error calculando impact score", err, "hash", req.ContentHash)
-		// Continuar sin impact score
-	} else {
-		// Guardar en colección separada
-		impactDoc := &domain.ImpactScoreDocument{
-			ContentHash: req.ContentHash,
-			ImpactScore: *impactScore,
-		}
-		if err := h.impactRepo.Save(ctx, impactDoc); err != nil {
-			h.logger.Error("Error guardando impact score", err, "hash", req.ContentHash)
-		}
-	}
-
-	h.logger.Info("Artículo procesado exitosamente", "hash", req.ContentHash)
+	h.logger.Info("Artículo procesado exitosamente (solo semántico)", "hash", req.ContentHash)
 
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "success",
@@ -242,4 +224,80 @@ func (h *SemanticHandler) GetRandomArticle(c *gin.Context) {
 			"text_preview": textPreview,
 		},
 	})
+}
+
+// ExtractBySource procesa artículos de una fuente específica
+func (h *SemanticHandler) ExtractBySource(c *gin.Context) {
+	var req struct {
+		Source string `json:"source" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"status":  "error",
+			"message": "Falta el campo 'source'",
+		})
+		return
+	}
+
+	h.extractBackground(c, req.Source, "")
+}
+
+// ExtractByTheme procesa artículos de un tema específico
+func (h *SemanticHandler) ExtractByTheme(c *gin.Context) {
+	var req struct {
+		Theme string `json:"theme" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"status":  "error",
+			"message": "Falta el campo 'theme'",
+		})
+		return
+	}
+
+	h.extractBackground(c, "", req.Theme)
+}
+
+// extractBackground inicia el proceso en background
+func (h *SemanticHandler) extractBackground(c *gin.Context, source, theme string) {
+	h.mu.Lock()
+	if h.isExtracting {
+		h.mu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{
+			"status":  "error",
+			"message": "Ya hay un proceso de extracción en ejecución",
+		})
+		return
+	}
+	h.isExtracting = true
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		h.isExtracting = false
+		h.mu.Unlock()
+	}()
+
+	message := fmt.Sprintf("Iniciando extracción: Source='%s', Theme='%s'", source, theme)
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "iniciado",
+		"message": message,
+	})
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+		defer cancel()
+
+		result, err := h.semanticService.ExtractBySource(ctx, source, theme)
+		if err != nil {
+			h.logger.Error("Error durante la extracción", err, "source", source, "theme", theme)
+			return
+		}
+
+		h.logger.Info("Extracción completada",
+			"source", source,
+			"expanded_stats", result)
+	}()
 }

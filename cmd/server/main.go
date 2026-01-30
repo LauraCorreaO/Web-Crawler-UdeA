@@ -53,41 +53,36 @@ func main() {
 	sentimentAnalysisRepo := mongo.NewSentimentAnalysisRepository(dbClient, cfg.Database.Database, semanticArticleRepo)
 	impactScoreRepo := mongo.NewImpactScoreRepository(dbClient, cfg.Database.Database, semanticArticleRepo)
 
-	// 5. Inicializar cliente AI (BART como principal, Gemini como fallback)
-	var aiClient ai.Client
+	// 5. Inicializar clientes AI
 	var bartClient *ai.BARTClient
-	var geminiClient *ai.GeminiClient
+	var semanticAIClient ai.Client // Cliente para el servicio semántico (Gemini)
 
-	// Intentar crear cliente BART primero si está habilitado
+	// Inicializar BART para clasificación (CleanerService)
 	if cfg.AI.BARTEnabled {
 		bartClient = ai.NewBARTClient(cfg.AI.BARTServiceURL, cfg.AI.BARTTimeout)
-		// Verificar que el servicio esté disponible
+		// Verificar salud de BART
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err = bartClient.Health(ctx)
 		cancel()
 		if err == nil {
 			loggerInstance.Info("Cliente BART inicializado correctamente", "url", cfg.AI.BARTServiceURL)
-			aiClient = bartClient // Usar BART como cliente principal
 		} else {
-			loggerInstance.Info("BART no disponible, usando Gemini como fallback", "error", err)
-			bartClient = nil // Deshabilitar BART si no está disponible
+			loggerInstance.Error("BART habilitado pero no disponible", err)
+			bartClient = nil
 		}
 	}
 
-	// Si BART no está habilitado o no está disponible, usar Gemini
-	if aiClient == nil {
-		if cfg.AI.APIKey == "" {
-			loggerInstance.Info("BART deshabilitado y sin API key de Gemini, continuando sin cliente AI")
+	// Inicializar Gemini para análisis semántico (SemanticService)
+	if cfg.AI.APIKey != "" {
+		geminiClient, err := ai.NewGeminiClient(cfg.AI.APIKey, cfg.AI.Model, cfg.AI.Timeout)
+		if err != nil {
+			loggerInstance.Error("Error inicializando Gemini", err)
 		} else {
-			geminiClient, err = ai.NewGeminiClient(cfg.AI.APIKey, cfg.AI.Model, cfg.AI.Timeout)
-			if err != nil {
-				loggerInstance.Info("Error inicializando Gemini, continuando sin cliente AI", "error", err)
-			} else {
-				defer geminiClient.Close()
-				aiClient = geminiClient
-				loggerInstance.Info("Cliente Gemini inicializado como fallback")
-			}
+			semanticAIClient = geminiClient
+			loggerInstance.Info("Cliente Gemini inicializado para análisis semántico")
 		}
+	} else {
+		loggerInstance.Info("No se proporcionó API Key de Gemini. El análisis semántico estará limitado.")
 	}
 
 	// 6. Crear servicios
@@ -114,7 +109,7 @@ func main() {
 	semanticService := semantic.NewSemanticService(
 		cleanedArticleRepo,
 		semanticArticleRepo,
-		aiClient,
+		semanticAIClient,
 		loggerInstance,
 	)
 
@@ -130,10 +125,6 @@ func main() {
 		impactScoreRepo,
 		loggerInstance,
 	)
-
-	if err != nil {
-		log.Fatal("Error login Twitter:", err)
-	}
 
 	// 7. Crear handlers
 	crawlerHandler := handlers.NewCrawlerHandler(crawlerService, loggerInstance)

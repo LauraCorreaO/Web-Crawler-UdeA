@@ -122,16 +122,40 @@ func (s *CleanerService) CleanBySource(ctx context.Context, source string) (*Cle
 	for _, article := range articles {
 		result.TotalProcessed++
 
-		// Limpiar artículo
-		cleaned, err := s.CleanArticle(ctx, article)
-		if err != nil {
-			s.logger.Error("Error limpiando artículo", err, "url", article.URL)
-			result.Errors = append(result.Errors, fmt.Errorf("error limpiando %s: %w", article.URL, err))
+		if article == nil {
+			s.logger.Error("Artículo es nil", nil)
+			result.Errors = append(result.Errors, fmt.Errorf("artículo es nil"))
 			continue
 		}
 
-		// Verificar si ya existe
-		exists, err := s.cleanedArticleRepo.ExistsByHash(ctx, cleaned.ContentHash)
+		// Crear objeto cleaned con limpieza básica (sin clasificación todavía)
+		cleaned := &domain.CleanedArticle{
+			Date:      article.Date,
+			URL:       article.URL,
+			Source:    s.normalizeSource(article.Source, article.URL),
+			CleanedAt: time.Now(),
+			Language:  "unknown",
+		}
+
+		// Limpiar título y texto
+		cleaned.Title = s.cleanText(article.Title)
+		cleaned.Text = s.cleanText(article.Text)
+
+		// Normalizar fecha
+		cleaned.DateNormalized = s.normalizeDate(article.Date)
+
+		// Detectar idioma
+		cleaned.Language = s.detectLanguage(cleaned.Title + " " + cleaned.Text)
+
+		// Generar hash de contenido ANTES de clasificar
+		cleaned.ContentHash = s.generateContentHash(article.URL, cleaned.Title, cleaned.Text)
+
+		// Verificar si ya existe ANTES de clasificar con BART
+		// Usar un contexto separado con timeout propio para evitar que falle si el contexto padre está cerca de expirar
+		dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		exists, err := s.cleanedArticleRepo.ExistsByHash(dbCtx, cleaned.ContentHash)
+		dbCancel()
+
 		if err != nil {
 			s.logger.Error("Error verificando duplicado", err, "hash", cleaned.ContentHash)
 			result.Errors = append(result.Errors, fmt.Errorf("error verificando duplicado: %w", err))
@@ -140,12 +164,27 @@ func (s *CleanerService) CleanBySource(ctx context.Context, source string) (*Cle
 
 		if exists {
 			result.Duplicates++
-			s.logger.Debug("Artículo duplicado omitido", "hash", cleaned.ContentHash)
+			s.logger.Debug("Artículo duplicado omitido (antes de clasificación)", "hash", cleaned.ContentHash, "url", article.URL)
+			continue
+		}
+
+		// Solo clasificar con BART si NO es duplicado
+		cleaned.Tema = s.classifyTheme(cleaned.Title, cleaned.Text)
+
+		// Validar artículo limpiado
+		if !cleaned.IsValid() {
+			s.logger.Error("Artículo limpiado no es válido", nil, "url", article.URL)
+			result.Errors = append(result.Errors, fmt.Errorf("artículo limpiado no es válido: %s", article.URL))
 			continue
 		}
 
 		// Guardar artículo limpiado
-		if err := s.cleanedArticleRepo.Save(ctx, cleaned); err != nil {
+		// Usar un contexto separado con timeout propio para la operación de guardado
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = s.cleanedArticleRepo.Save(saveCtx, cleaned)
+		saveCancel()
+
+		if err != nil {
 			s.logger.Error("Error guardando artículo limpiado", err, "url", cleaned.URL)
 			result.Errors = append(result.Errors, fmt.Errorf("error guardando %s: %w", cleaned.URL, err))
 			continue
@@ -249,6 +288,8 @@ func (s *CleanerService) removeSocialMediaMentions(text string) string {
 		"Retweet", "retweet",
 		"Me gusta", "me gusta",
 		"Compartir", "compartir",
+		"Comentar", "comentar",
+		"Comentarios", "comentarios",
 	}
 
 	for _, pattern := range socialPatterns {
@@ -266,26 +307,46 @@ func (s *CleanerService) removeSocialMediaMentions(text string) string {
 	return text
 }
 
-// removeAdText elimina texto común de anuncios y publicidad
+// removeAdText elimina texto común de anuncios, publicidad y elementos de UI web
 func (s *CleanerService) removeAdText(text string) string {
 	adPatterns := []string{
+		// Publicidad y suscripciones
 		"Publicidad", "publicidad",
 		"Anuncio", "anuncio",
 		"Patrocinado", "patrocinado",
 		"Suscríbete", "suscríbete",
 		"Suscripción", "suscripción",
 		"Regístrate", "regístrate",
+		"Ingrese o regístrese acá para guardar los artículos en su zona de usuario y leerlos cuando quiera",
+		"Ingrese o regístrese",
 		"Lee más", "lee más",
 		"Leer más", "leer más",
 		"Continuar leyendo", "continuar leyendo",
 		"Ver más", "ver más",
 		"Haz clic aquí", "haz clic aquí",
 		"Click aquí", "click aquí",
+		// Botones y acciones de UI
+		"Guardar", "guardar",
+		"Reportar", "reportar",
+		"Resumen", "resumen",
+		"Cerrar", "cerrar",
+		"Escuchar", "escuchar",
+		"La url ha sido copiada en el portapapeles",
+		"Este resumen fue construido con ayuda de IA",
+		"Este resumen fue generado con ayuda de IA",
+		"Este fue construido con ayuda de IA.",
+		"Sigue toda la información de",
+		"o en nuestra newsletter semanal",
+		"en nuestra newsletter",
 	}
 
 	for _, pattern := range adPatterns {
 		text = strings.ReplaceAll(text, pattern, "")
 	}
+
+	// Remover patrones de tiempo de audio/video (ej: "00:00" o "1X")
+	timeRegex := regexp.MustCompile(`\d{2}:\d{2}\d{2}:\d{2}\d+X`)
+	text = timeRegex.ReplaceAllString(text, "")
 
 	return text
 }
@@ -714,25 +775,50 @@ func (s *CleanerService) extractDomain(urlOrDomain string) string {
 }
 
 // classifyTheme clasifica el tema del artículo
-// Intenta usar BART primero si está disponible, luego usa reglas basadas en keywords
+// Intenta usar BART con reintentos y espera incremental si el servicio no responde
 // Retorna uno de: "Investigación", "Política", "Finanzas", "Escándalos", "Administración", "Otro"
 func (s *CleanerService) classifyTheme(title, text string) string {
-	// Si hay cliente BART disponible, intentar clasificación con IA
-	if s.bartClient != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		theme, err := s.bartClient.ClassifyTheme(ctx, title, text)
-		if err == nil {
-			s.logger.Debug("Clasificación con BART", "theme", theme)
-			return theme
-		}
-		// Si falla BART, continuar con reglas (no loguear como error, es fallback normal)
-		s.logger.Debug("BART no disponible, usando reglas", "error", err)
+	// Si no hay cliente BART disponible, retornar "Error"
+	if s.bartClient == nil {
+		s.logger.Debug("Cliente BART no disponible")
+		return "Error"
 	}
 
-	// Fallback a reglas basadas en keywords
-	return s.classifyThemeWithRules(title, text)
+	// Configuración de reintentos
+	maxRetries := 3
+	retryDelays := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
+	timeouts := []time.Duration{120 * time.Second, 180 * time.Second, 240 * time.Second}
+
+	var lastErr error
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		// Crear contexto con timeout incremental
+		ctx, cancel := context.WithTimeout(context.Background(), timeouts[attempt])
+
+		theme, err := s.bartClient.ClassifyTheme(ctx, title, text)
+		cancel() // Liberar recursos del contexto
+
+		if err == nil {
+			s.logger.Debug("Clasificación con BART exitosa", "theme", theme, "attempt", attempt+1)
+			return theme
+		}
+
+		lastErr = err
+		s.logger.Info("Error en clasificación BART, reintentando",
+			"attempt", attempt+1,
+			"maxRetries", maxRetries,
+			"error", err.Error())
+
+		// Si no es el último intento, esperar antes de reintentar
+		if attempt < maxRetries-1 {
+			s.logger.Info("Esperando antes de reintentar", "delay", retryDelays[attempt])
+			time.Sleep(retryDelays[attempt])
+		}
+	}
+
+	// Si todos los reintentos fallaron, loguear error y retornar "Error"
+	s.logger.Error("Clasificación BART falló después de todos los reintentos", lastErr,
+		"maxRetries", maxRetries)
+	return "Error"
 }
 
 // classifyThemeWithRules clasifica el tema usando reglas basadas en keywords

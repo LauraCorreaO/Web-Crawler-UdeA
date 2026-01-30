@@ -64,7 +64,7 @@ func (s *ImpactService) CalculateImpactScore(
 	}
 
 	score := domain.ImpactScore{
-		Source:      semanticArticle.Source,
+		Source:       semanticArticle.Source,
 		CalculatedAt: time.Now(),
 		Version:      "v1.0",
 	}
@@ -215,25 +215,38 @@ func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) 
 		component.Factors = append(component.Factors, "Mención explícita: +30")
 	}
 
-	if len(article.Researchers) > 0 {
-		researcherScore := math.Min(float64(len(article.Researchers))*5.0, 15.0)
+	// Helper inline para contar elementos en listas dentro de mapas
+	getCount := func(mapKey string) int {
+		if val, ok := article.UdeaEntities[mapKey]; ok {
+			if slice, ok := val.([]interface{}); ok {
+				return len(slice)
+			}
+		}
+		return 0
+	}
+
+	researchersCount := getCount("researchers")
+	if researchersCount > 0 {
+		researcherScore := math.Min(float64(researchersCount)*5.0, 15.0)
 		score += researcherScore
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("%d investigadores: +%.0f", len(article.Researchers), researcherScore))
+			fmt.Sprintf("%d investigadores: +%.0f", researchersCount, researcherScore))
 	}
 
-	if len(article.ResearchGroups) > 0 {
-		groupScore := math.Min(float64(len(article.ResearchGroups))*5.0, 10.0)
+	groupsCount := getCount("research_groups")
+	if groupsCount > 0 {
+		groupScore := math.Min(float64(groupsCount)*5.0, 10.0)
 		score += groupScore
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("%d grupos: +%.0f", len(article.ResearchGroups), groupScore))
+			fmt.Sprintf("%d grupos: +%.0f", groupsCount, groupScore))
 	}
 
-	if len(article.Faculties) > 0 {
-		facultyScore := math.Min(float64(len(article.Faculties))*2.0, 5.0)
+	facultiesCount := getCount("faculties")
+	if facultiesCount > 0 {
+		facultyScore := math.Min(float64(facultiesCount)*2.0, 5.0)
 		score += facultyScore
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("%d facultades: +%.0f", len(article.Faculties), facultyScore))
+			fmt.Sprintf("%d facultades: +%.0f", facultiesCount, facultyScore))
 	}
 
 	component.Score = math.Min(score, maxScore)
@@ -262,12 +275,42 @@ func (s *ImpactService) calculateThematicImpact(article *domain.SemanticArticle)
 	score := 0.0
 	categoriesFound := 0
 
-	for _, category := range article.Categories {
-		if weight, exists := areaWeights[category]; exists {
-			score += weight
-			categoriesFound++
-			component.Factors = append(component.Factors,
-				fmt.Sprintf("%s: %.0f", category, weight))
+	// Extraer categorías de Impact y SpecificContent
+	var categories []string
+
+	if val, ok := article.Impact["domains"].([]interface{}); ok {
+		for _, v := range val {
+			if str, ok := v.(string); ok {
+				categories = append(categories, str)
+			}
+		}
+	}
+
+	if specificData, ok := article.SpecificContent["data"].(map[string]interface{}); ok {
+		if val, ok := specificData["scientific_area"].(string); ok && val != "" {
+			categories = append(categories, val)
+		}
+		if val, ok := specificData["administrative_domain"].(string); ok && val != "" {
+			categories = append(categories, val)
+		}
+	}
+
+	for _, category := range categories {
+		// Normalizar categoría para buscar en el mapa
+		found := false
+		for k, weight := range areaWeights {
+			if strings.Contains(strings.ToLower(category), strings.ToLower(k)) {
+				score += weight
+				categoriesFound++
+				component.Factors = append(component.Factors,
+					fmt.Sprintf("%s: %.0f", k, weight))
+				found = true
+				break
+			}
+		}
+		if !found {
+			// Si no coincide exactamente, buscar coincidencia parcial inversa
+			// (Si la categoría del artículo contiene la clave del mapa)
 		}
 	}
 
@@ -385,26 +428,80 @@ func (s *ImpactService) calculateContributionDepth(article *domain.SemanticArtic
 
 	score := 0.0
 
-	research := article.ResearchInfo
-	if research.StudyDescription != "" {
-		score += 15.0
-		component.Factors = append(component.Factors, "Descripción de estudio: +15")
-	}
-	if len(research.Findings) > 0 {
-		findingScore := math.Min(float64(len(research.Findings))*5.0, 15.0)
-		score += findingScore
-		component.Factors = append(component.Factors,
-			fmt.Sprintf("%d hallazgos: +%.0f", len(research.Findings), findingScore))
-	}
-	if research.ResearchSummary != "" {
-		score += 10.0
-		component.Factors = append(component.Factors, "Resumen de investigación: +10")
+	// Extraer datos del mapa de contenido específico (si es de tipo research)
+	var researchTopic, objective string
+	var keyResults []string
+
+	if specificData, ok := article.SpecificContent["data"].(map[string]interface{}); ok {
+		if val, ok := specificData["research_topic"].(string); ok {
+			researchTopic = val
+		}
+		if val, ok := specificData["objective"].(string); ok {
+			objective = val
+		}
+		if val, ok := specificData["key_results"].([]interface{}); ok {
+			for _, v := range val {
+				if str, ok := v.(string); ok {
+					keyResults = append(keyResults, str)
+				}
+			}
+		}
 	}
 
-	totalEntities := len(article.Researchers) +
-		len(article.ResearchGroups) +
-		len(article.Organizations) +
-		len(article.Populations)
+	// Extraer datos de impacto
+	impactDescription := ""
+	impactDomains := []string{}
+	if val, ok := article.Impact["description"].(string); ok {
+		impactDescription = val
+	}
+	if val, ok := article.Impact["domains"].([]interface{}); ok {
+		for _, v := range val {
+			if str, ok := v.(string); ok {
+				impactDomains = append(impactDomains, str)
+			}
+		}
+	}
+
+	// Evaluar Descripción / TEMA
+	if researchTopic != "" {
+		score += 15.0
+		component.Factors = append(component.Factors, "Tema de investigación identificado: +15")
+	}
+
+	// Evaluar Hallazgos / Resultados Clave
+	if len(keyResults) > 0 {
+		findingScore := math.Min(float64(len(keyResults))*5.0, 15.0)
+		score += findingScore
+		component.Factors = append(component.Factors,
+			fmt.Sprintf("%d resultados clave: +%.0f", len(keyResults), findingScore))
+	}
+
+	// Evaluar Objetivo / Resumen
+	if objective != "" {
+		score += 10.0
+		component.Factors = append(component.Factors, "Objetivo definido: +10")
+	}
+
+	// Calcular entidades totales desde los mapas UdeaEntities y Stakeholders
+	totalEntities := 0
+
+	// Contar de UdeaEntities
+	if article.UdeaEntities != nil {
+		for _, v := range article.UdeaEntities {
+			if slice, ok := v.([]interface{}); ok {
+				totalEntities += len(slice)
+			}
+		}
+	}
+
+	// Contar de Stakeholders
+	if article.Stakeholders != nil {
+		for _, v := range article.Stakeholders {
+			if slice, ok := v.([]interface{}); ok {
+				totalEntities += len(slice)
+			}
+		}
+	}
 
 	if totalEntities > 0 {
 		entityScore := math.Min(float64(totalEntities)*3.0, 30.0)
@@ -418,9 +515,21 @@ func (s *ImpactService) calculateContributionDepth(article *domain.SemanticArtic
 		component.Factors = append(component.Factors, "Producción científica: +15")
 	}
 
-	if research.SocialImpact != "" {
+	// Evaluar Impacto Social
+	hasSocialImpact := false
+	if impactDescription != "" {
+		hasSocialImpact = true
+	}
+	for _, domain := range impactDomains {
+		if strings.Contains(strings.ToLower(domain), "social") || strings.Contains(strings.ToLower(domain), "sociedad") {
+			hasSocialImpact = true
+			break
+		}
+	}
+
+	if hasSocialImpact {
 		score += 15.0
-		component.Factors = append(component.Factors, "Impacto social descrito: +15")
+		component.Factors = append(component.Factors, "Impacto social identificado: +15")
 	}
 
 	component.Score = math.Min(score, 100.0)
@@ -458,10 +567,15 @@ func (s *ImpactService) calculatePolicyInfluence(article *domain.SemanticArticle
 		score += 30.0
 	}
 
-	for _, cat := range article.Categories {
-		if cat == "Política pública" {
-			score += 25.0
-			break
+	// Verificar categoría de Política pública en Impact Domains
+	if val, ok := article.Impact["domains"].([]interface{}); ok {
+		for _, v := range val {
+			if str, ok := v.(string); ok {
+				if strings.Contains(strings.ToLower(str), "política") || strings.Contains(strings.ToLower(str), "policy") {
+					score += 25.0
+					break
+				}
+			}
 		}
 	}
 
@@ -505,8 +619,16 @@ func (s *ImpactService) calculateEngagement(article *domain.SemanticArticle, sen
 		score += emotionScore
 	}
 
-	if len(article.Populations) > 0 {
-		popScore := math.Min(float64(len(article.Populations))*5.0, 15.0)
+	// Verificar poblaciones en Stakeholders
+	populationCount := 0
+	if article.Stakeholders != nil {
+		if communities, ok := article.Stakeholders["communities"].([]interface{}); ok {
+			populationCount = len(communities)
+		}
+	}
+
+	if populationCount > 0 {
+		popScore := math.Min(float64(populationCount)*5.0, 15.0)
 		score += popScore
 	}
 

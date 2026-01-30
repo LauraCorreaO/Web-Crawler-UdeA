@@ -37,6 +37,8 @@ func SetupRoutes(
 
 	// Endpoints para extracción semántica
 	router.POST("/extract/semantic", semanticHandler.ExtractAllSemanticInfo)
+	router.POST("/extract/semantic/source", semanticHandler.ExtractBySource)
+	router.POST("/extract/semantic/theme", semanticHandler.ExtractByTheme)
 	router.POST("/extract/semantic/single", semanticHandler.ExtractSemanticSingle)
 	router.GET("/articles/random", semanticHandler.GetRandomArticle)
 
