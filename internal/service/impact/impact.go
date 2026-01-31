@@ -13,7 +13,7 @@ import (
 // ImpactService maneja el cálculo de impact scores
 type ImpactService struct {
 	semanticRepo  repository.SemanticArticleRepository
-	sentimentRepo repository.SentimentAnalysisRepository // Necesario para calcular impact score
+	sentimentRepo repository.SentimentAnalysisRepository
 	impactRepo    repository.ImpactScoreRepository
 	logger        Logger
 }
@@ -57,7 +57,7 @@ func (s *ImpactService) CalculateImpactScore(
 		return nil, fmt.Errorf("artículo semántico no puede ser nil")
 	}
 
-	// Obtener análisis de sentimiento del repositorio
+	// Obtener análisis de sentimiento
 	sentimentDoc, err := s.sentimentRepo.FindByHash(ctx, semanticArticle.ContentHash)
 	if err != nil {
 		return nil, fmt.Errorf("error obteniendo análisis de sentimiento: %w", err)
@@ -66,7 +66,7 @@ func (s *ImpactService) CalculateImpactScore(
 	score := domain.ImpactScore{
 		Source:       semanticArticle.Source,
 		CalculatedAt: time.Now(),
-		Version:      "v1.0",
+		Version:      "v2.0", // Nueva versión simplificada
 	}
 
 	// 1. Relevancia con UdeA (30%)
@@ -77,9 +77,8 @@ func (s *ImpactService) CalculateImpactScore(
 
 	// 3. Sentiment Score (20%)
 	if sentimentDoc != nil {
-		score.SentimentScore = s.calculateSentimentComponentFromDoc(sentimentDoc.SentimentAnalysis)
+		score.SentimentScore = s.calculateSentimentComponent(sentimentDoc.SentimentAnalysis)
 	} else {
-		// Si no hay análisis de sentimiento, usar valor por defecto
 		score.SentimentScore = domain.ComponentScore{
 			Weight:      0.20,
 			Score:       50.0,
@@ -106,6 +105,7 @@ func (s *ImpactService) CalculateImpactScore(
 	if sentimentDoc != nil {
 		sentimentAnalysis = &sentimentDoc.SentimentAnalysis
 	}
+
 	score.MediaExposure = s.calculateMediaExposure(semanticArticle, score)
 	score.SentimentPolarity = s.calculateSentimentPolarity(sentimentAnalysis)
 	score.PolicyInfluence = s.calculatePolicyInfluence(semanticArticle, sentimentAnalysis)
@@ -126,15 +126,13 @@ func (s *ImpactService) CalculateAllImpactScores(ctx context.Context) (*Calculat
 	return s.CalculateBySource(ctx, "")
 }
 
-// CalculateBySource calcula los impact scores de artículos semánticos de un periódico específico
-// Si source está vacío, procesa todos los artículos
+// CalculateBySource calcula los impact scores de artículos de un periódico específico
 func (s *ImpactService) CalculateBySource(ctx context.Context, source string) (*CalculateResult, error) {
 	startTime := time.Now()
 	result := &CalculateResult{
 		Errors: []error{},
 	}
 
-	// Obtener artículos semánticos filtrados por source
 	articles, err := s.semanticRepo.FindBySource(ctx, source, 10000)
 	if err != nil {
 		return nil, fmt.Errorf("error obteniendo artículos semánticos: %w", err)
@@ -149,7 +147,6 @@ func (s *ImpactService) CalculateBySource(ctx context.Context, source string) (*
 	for _, article := range articles {
 		result.TotalProcessed++
 
-		// Verificar si ya tiene impact score
 		existing, err := s.impactRepo.FindByHash(ctx, article.ContentHash)
 		if err != nil {
 			s.logger.Error("Error verificando impact score existente", err, "hash", article.ContentHash)
@@ -165,13 +162,11 @@ func (s *ImpactService) CalculateBySource(ctx context.Context, source string) (*
 				continue
 			}
 
-			// Crear documento de impact score
 			impactDoc := &domain.ImpactScoreDocument{
 				ContentHash: article.ContentHash,
 				ImpactScore: *impactScore,
 			}
 
-			// Guardar en colección separada
 			if err := s.impactRepo.Save(ctx, impactDoc); err != nil {
 				s.logger.Error("Error guardando impact score", err, "hash", article.ContentHash)
 				result.Errors = append(result.Errors, fmt.Errorf("error guardando %s: %w", article.URL, err))
@@ -194,6 +189,8 @@ func (s *ImpactService) CalculateBySource(ctx context.Context, source string) (*
 	return result, nil
 }
 
+// ========== COMPONENTES DEL SCORE ==========
+
 func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) domain.ComponentScore {
 	component := domain.ComponentScore{
 		Weight:  0.30,
@@ -201,8 +198,8 @@ func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) 
 	}
 
 	score := 0.0
-	maxScore := 100.0
 
+	// 1. Link strength (40 puntos)
 	linkScore := article.UdeALink.LinkStrength * 40.0
 	score += linkScore
 	if linkScore > 0 {
@@ -210,22 +207,14 @@ func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) 
 			fmt.Sprintf("Vínculo UdeA: %.0f/40", linkScore))
 	}
 
+	// 2. Mención directa (30 puntos)
 	if article.UdeALink.HasDirectMention {
 		score += 30.0
 		component.Factors = append(component.Factors, "Mención explícita: +30")
 	}
 
-	// Helper inline para contar elementos en listas dentro de mapas
-	getCount := func(mapKey string) int {
-		if val, ok := article.UdeaEntities[mapKey]; ok {
-			if slice, ok := val.([]interface{}); ok {
-				return len(slice)
-			}
-		}
-		return 0
-	}
-
-	researchersCount := getCount("researchers")
+	// 3. Investigadores (15 puntos max)
+	researchersCount := getSliceCount(article.UdeaEntities, "researchers")
 	if researchersCount > 0 {
 		researcherScore := math.Min(float64(researchersCount)*5.0, 15.0)
 		score += researcherScore
@@ -233,7 +222,8 @@ func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) 
 			fmt.Sprintf("%d investigadores: +%.0f", researchersCount, researcherScore))
 	}
 
-	groupsCount := getCount("research_groups")
+	// 4. Grupos de investigación (10 puntos max)
+	groupsCount := getSliceCount(article.UdeaEntities, "research_groups")
 	if groupsCount > 0 {
 		groupScore := math.Min(float64(groupsCount)*5.0, 10.0)
 		score += groupScore
@@ -241,7 +231,8 @@ func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) 
 			fmt.Sprintf("%d grupos: +%.0f", groupsCount, groupScore))
 	}
 
-	facultiesCount := getCount("faculties")
+	// 5. Facultades (5 puntos max)
+	facultiesCount := getSliceCount(article.UdeaEntities, "faculties")
 	if facultiesCount > 0 {
 		facultyScore := math.Min(float64(facultiesCount)*2.0, 5.0)
 		score += facultyScore
@@ -249,8 +240,8 @@ func (s *ImpactService) calculateUdeARelevance(article *domain.SemanticArticle) 
 			fmt.Sprintf("%d facultades: +%.0f", facultiesCount, facultyScore))
 	}
 
-	component.Score = math.Min(score, maxScore)
-	component.Explanation = fmt.Sprintf("Relevancia UdeA: %.1f/100 basado en menciones y vínculos institucionales", component.Score)
+	component.Score = math.Min(score, 100.0)
+	component.Explanation = fmt.Sprintf("Relevancia UdeA: %.1f/100 basado en menciones y vínculos", component.Score)
 
 	return component
 }
@@ -262,55 +253,50 @@ func (s *ImpactService) calculateThematicImpact(article *domain.SemanticArticle)
 	}
 
 	areaWeights := map[string]float64{
-		"Salud":                90.0,
-		"Medio ambiente":       80.0,
-		"Ciencia y Tecnología": 75.0,
-		"Educación":            70.0,
-		"Sociedad":             65.0,
-		"Política pública":     60.0,
-		"Innovación":           55.0,
-		"Cultura científica":   50.0,
+		"salud":          90.0,
+		"health":         90.0,
+		"medio ambiente": 80.0,
+		"environment":    80.0,
+		"ciencia":        75.0,
+		"tecnología":     75.0,
+		"educación":      70.0,
+		"social":         65.0,
+		"política":       60.0,
+		"innovación":     55.0,
+		"cultura":        50.0,
 	}
 
 	score := 0.0
 	categoriesFound := 0
-
-	// Extraer categorías de Impact y SpecificContent
 	var categories []string
 
-	if val, ok := article.Impact["domains"].([]interface{}); ok {
-		for _, v := range val {
+	// Extraer categorías de Impact domains
+	if domains, ok := article.Impact["domains"].([]interface{}); ok {
+		for _, v := range domains {
 			if str, ok := v.(string); ok {
 				categories = append(categories, str)
 			}
 		}
 	}
 
+	// Extraer del SpecificContent
 	if specificData, ok := article.SpecificContent["data"].(map[string]interface{}); ok {
-		if val, ok := specificData["scientific_area"].(string); ok && val != "" {
-			categories = append(categories, val)
-		}
-		if val, ok := specificData["administrative_domain"].(string); ok && val != "" {
-			categories = append(categories, val)
+		if area, ok := specificData["scientific_area"].(string); ok && area != "" {
+			categories = append(categories, area)
 		}
 	}
 
+	// Calcular score por categorías
 	for _, category := range categories {
-		// Normalizar categoría para buscar en el mapa
-		found := false
-		for k, weight := range areaWeights {
-			if strings.Contains(strings.ToLower(category), strings.ToLower(k)) {
+		categoryLower := strings.ToLower(category)
+		for key, weight := range areaWeights {
+			if strings.Contains(categoryLower, key) {
 				score += weight
 				categoriesFound++
 				component.Factors = append(component.Factors,
-					fmt.Sprintf("%s: %.0f", k, weight))
-				found = true
+					fmt.Sprintf("%s: %.0f", category, weight))
 				break
 			}
-		}
-		if !found {
-			// Si no coincide exactamente, buscar coincidencia parcial inversa
-			// (Si la categoría del artículo contiene la clave del mapa)
 		}
 	}
 
@@ -321,6 +307,7 @@ func (s *ImpactService) calculateThematicImpact(article *domain.SemanticArticle)
 		component.Factors = append(component.Factors, "Sin categoría específica: 30")
 	}
 
+	// Bonus interdisciplinario
 	if categoriesFound > 2 {
 		bonus := math.Min(float64(categoriesFound-2)*5.0, 10.0)
 		score += bonus
@@ -329,55 +316,70 @@ func (s *ImpactService) calculateThematicImpact(article *domain.SemanticArticle)
 	}
 
 	component.Score = math.Min(score, 100.0)
-	component.Explanation = fmt.Sprintf("Impacto temático: %.1f/100 basado en %d áreas relevantes", component.Score, categoriesFound)
+	component.Explanation = fmt.Sprintf("Impacto temático: %.1f/100 basado en %d áreas", component.Score, categoriesFound)
 
 	return component
 }
 
-func (s *ImpactService) calculateSentimentComponentFromDoc(sentiment domain.SentimentAnalysis) domain.ComponentScore {
+func (s *ImpactService) calculateSentimentComponent(sentiment domain.SentimentAnalysis) domain.ComponentScore {
 	component := domain.ComponentScore{
 		Weight:  0.20,
 		Factors: []string{},
 	}
-	score := 50.0
 
+	score := 50.0 // Base neutral
+
+	// Ajustar según sentimiento
 	switch sentiment.OverallSentiment {
 	case "positive":
+		// sentiment_score: 0 a 1 → score: 50 a 100
 		score = 50.0 + (sentiment.SentimentScore * 50.0)
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("Sentimiento positivo: %.1f", score))
+			fmt.Sprintf("Positivo (%.2f, conf: %.0f%%)",
+				sentiment.SentimentScore, sentiment.Confidence*100))
+
 	case "negative":
-		score = 50.0 + (math.Abs(sentiment.SentimentScore) * 30.0)
+		// sentiment_score: -1 a 0 → score: 30 a 50
+		// Negatividad también genera visibilidad
+		score = 50.0 + (sentiment.SentimentScore * 20.0)
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("Sentimiento negativo (visibilidad): %.1f", score))
+			fmt.Sprintf("Negativo (%.2f, conf: %.0f%%)",
+				sentiment.SentimentScore, sentiment.Confidence*100))
+
 	case "neutral":
 		score = 50.0
-		component.Factors = append(component.Factors, "Sentimiento neutral: 50")
+		component.Factors = append(component.Factors,
+			fmt.Sprintf("Neutral (conf: %.0f%%)", sentiment.Confidence*100))
 	}
 
-	if sentiment.IsCrisis {
-		score += 10.0
-		component.Factors = append(component.Factors, "Crisis identificada: +10")
-	}
-
-	if sentiment.IsBreakthrough {
-		score += 15.0
-		component.Factors = append(component.Factors, "Avance científico: +15")
-	}
-
-	if sentiment.RequiresAction {
-		score += 10.0
-		component.Factors = append(component.Factors, "Requiere acción: +10")
-	}
-
+	// Bonus por impactos específicos
 	if sentiment.HealthImpact.Sentiment == "positive" {
 		score += 10.0
-		component.Factors = append(component.Factors, "Impacto positivo en salud: +10")
+		component.Factors = append(component.Factors, "Impacto salud +: +10")
+	} else if sentiment.HealthImpact.Sentiment == "negative" {
+		score += 5.0
+		component.Factors = append(component.Factors, "Preocupación salud: +5")
+	}
+
+	if sentiment.SocialImpact.Sentiment == "positive" {
+		score += 10.0
+		component.Factors = append(component.Factors, "Impacto social +: +10")
+	} else if sentiment.SocialImpact.Sentiment == "negative" {
+		score += 5.0
+		component.Factors = append(component.Factors, "Preocupación social: +5")
+	}
+
+	if sentiment.EconomicImpact.Sentiment == "positive" {
+		score += 10.0
+		component.Factors = append(component.Factors, "Impacto económico +: +10")
+	} else if sentiment.EconomicImpact.Sentiment == "negative" {
+		score += 5.0
+		component.Factors = append(component.Factors, "Preocupación económica: +5")
 	}
 
 	component.Score = math.Min(score, 100.0)
-	component.Explanation = fmt.Sprintf("Sentimiento: %.1f/100 - %s con confianza %.0f%%",
-		component.Score, sentiment.OverallSentiment, sentiment.Confidence*100)
+	component.Explanation = fmt.Sprintf("Sentimiento: %.1f/100 - %s",
+		component.Score, sentiment.OverallSentiment)
 
 	return component
 }
@@ -389,33 +391,37 @@ func (s *ImpactService) calculateMediaReach(article *domain.SemanticArticle) dom
 	}
 
 	mediaScores := map[string]float64{
-		"El Tiempo":     90.0,
-		"El Colombiano": 75.0,
-		"El Espectador": 85.0,
-		"Semana":        80.0,
-		"RCN":           85.0,
-		"Caracol":       85.0,
+		"el tiempo":     90.0,
+		"el espectador": 85.0,
+		"el colombiano": 75.0,
+		"semana":        80.0,
+		"rcn":           85.0,
+		"caracol":       85.0,
+		"blu radio":     75.0,
+		"teleantioquia": 65.0,
+		"la república":  70.0,
+		"infobae":       75.0,
 	}
 
-	source := article.Source
-	score := 50.0
+	sourceLower := strings.ToLower(article.Source)
+	score := 50.0 // Default para medios no listados
 
 	for media, mediaScore := range mediaScores {
-		if strings.Contains(strings.ToLower(source), strings.ToLower(media)) {
+		if strings.Contains(sourceLower, media) {
 			score = mediaScore
 			component.Factors = append(component.Factors,
-				fmt.Sprintf("Medio: %s (%.0f)", media, mediaScore))
+				fmt.Sprintf("Medio: %s (%.0f)", article.Source, mediaScore))
 			break
 		}
 	}
 
 	if score == 50.0 {
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("Medio regional: %s (50)", source))
+			fmt.Sprintf("Medio regional: %s (50)", article.Source))
 	}
 
 	component.Score = score
-	component.Explanation = fmt.Sprintf("Alcance mediático: %.1f/100 basado en la relevancia del medio", component.Score)
+	component.Explanation = fmt.Sprintf("Alcance: %.1f/100", component.Score)
 
 	return component
 }
@@ -428,9 +434,9 @@ func (s *ImpactService) calculateContributionDepth(article *domain.SemanticArtic
 
 	score := 0.0
 
-	// Extraer datos del mapa de contenido específico (si es de tipo research)
-	var researchTopic, objective string
+	// Extraer datos de investigación
 	var keyResults []string
+	var researchTopic, objective string
 
 	if specificData, ok := article.SpecificContent["data"].(map[string]interface{}); ok {
 		if val, ok := specificData["research_topic"].(string); ok {
@@ -448,44 +454,28 @@ func (s *ImpactService) calculateContributionDepth(article *domain.SemanticArtic
 		}
 	}
 
-	// Extraer datos de impacto
-	impactDescription := ""
-	impactDomains := []string{}
-	if val, ok := article.Impact["description"].(string); ok {
-		impactDescription = val
-	}
-	if val, ok := article.Impact["domains"].([]interface{}); ok {
-		for _, v := range val {
-			if str, ok := v.(string); ok {
-				impactDomains = append(impactDomains, str)
-			}
-		}
-	}
-
-	// Evaluar Descripción / TEMA
+	// 1. Tema de investigación (15 puntos)
 	if researchTopic != "" {
 		score += 15.0
-		component.Factors = append(component.Factors, "Tema de investigación identificado: +15")
+		component.Factors = append(component.Factors, "Tema definido: +15")
 	}
 
-	// Evaluar Hallazgos / Resultados Clave
+	// 2. Resultados clave (15 puntos max)
 	if len(keyResults) > 0 {
-		findingScore := math.Min(float64(len(keyResults))*5.0, 15.0)
-		score += findingScore
+		resultsScore := math.Min(float64(len(keyResults))*5.0, 15.0)
+		score += resultsScore
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("%d resultados clave: +%.0f", len(keyResults), findingScore))
+			fmt.Sprintf("%d resultados: +%.0f", len(keyResults), resultsScore))
 	}
 
-	// Evaluar Objetivo / Resumen
+	// 3. Objetivo (10 puntos)
 	if objective != "" {
 		score += 10.0
-		component.Factors = append(component.Factors, "Objetivo definido: +10")
+		component.Factors = append(component.Factors, "Objetivo: +10")
 	}
 
-	// Calcular entidades totales desde los mapas UdeaEntities y Stakeholders
+	// 4. Entidades involucradas (30 puntos max)
 	totalEntities := 0
-
-	// Contar de UdeaEntities
 	if article.UdeaEntities != nil {
 		for _, v := range article.UdeaEntities {
 			if slice, ok := v.([]interface{}); ok {
@@ -493,8 +483,6 @@ func (s *ImpactService) calculateContributionDepth(article *domain.SemanticArtic
 			}
 		}
 	}
-
-	// Contar de Stakeholders
 	if article.Stakeholders != nil {
 		for _, v := range article.Stakeholders {
 			if slice, ok := v.([]interface{}); ok {
@@ -507,36 +495,32 @@ func (s *ImpactService) calculateContributionDepth(article *domain.SemanticArtic
 		entityScore := math.Min(float64(totalEntities)*3.0, 30.0)
 		score += entityScore
 		component.Factors = append(component.Factors,
-			fmt.Sprintf("%d entidades identificadas: +%.0f", totalEntities, entityScore))
+			fmt.Sprintf("%d entidades: +%.0f", totalEntities, entityScore))
 	}
 
+	// 5. Producción científica (15 puntos)
 	if article.UdeALink.HasScientificOutput {
 		score += 15.0
-		component.Factors = append(component.Factors, "Producción científica: +15")
+		component.Factors = append(component.Factors, "Output científico: +15")
 	}
 
-	// Evaluar Impacto Social
-	hasSocialImpact := false
-	if impactDescription != "" {
-		hasSocialImpact = true
-	}
-	for _, domain := range impactDomains {
-		if strings.Contains(strings.ToLower(domain), "social") || strings.Contains(strings.ToLower(domain), "sociedad") {
-			hasSocialImpact = true
-			break
+	// 7. Impacto económico (Bonus 15 puntos)
+	if econImpact, ok := article.Impact["economic_impact"].(map[string]interface{}); ok {
+		if hasMoney, ok := econImpact["has_monetary_values"].(bool); ok && hasMoney {
+			score += 10.0
+		}
+		if jobs, ok := econImpact["jobs_created_or_affected"].(float64); ok && jobs > 0 {
+			score += 5.0
 		}
 	}
 
-	if hasSocialImpact {
-		score += 15.0
-		component.Factors = append(component.Factors, "Impacto social identificado: +15")
-	}
-
 	component.Score = math.Min(score, 100.0)
-	component.Explanation = fmt.Sprintf("Profundidad: %.1f/100 basado en nivel de detalle y análisis", component.Score)
+	component.Explanation = fmt.Sprintf("Profundidad: %.1f/100", component.Score)
 
 	return component
 }
+
+// ========== MÉTRICAS IIS ==========
 
 func (s *ImpactService) calculateMediaExposure(article *domain.SemanticArticle, score domain.ImpactScore) float64 {
 	exposure := (score.MediaReach.Score * 0.6) + (score.UdeARelevance.Score * 0.4)
@@ -545,55 +529,83 @@ func (s *ImpactService) calculateMediaExposure(article *domain.SemanticArticle, 
 
 func (s *ImpactService) calculateSentimentPolarity(sentiment *domain.SentimentAnalysis) float64 {
 	if sentiment == nil {
-		return 50.0 // Valor por defecto si no hay análisis
+		return 50.0
 	}
 
-	switch sentiment.OverallSentiment {
-	case "positive":
-		return 70.0 + (sentiment.SentimentScore * 30.0)
-	case "neutral":
-		return 50.0
-	case "negative":
-		return 30.0 + (math.Abs(sentiment.SentimentScore) * 20.0)
-	default:
-		return 50.0
-	}
+	// Convertir sentiment_score (-1 a 1) a escala 0-100
+	// -1 → 0, 0 → 50, 1 → 100
+	polarity := 50.0 + (sentiment.SentimentScore * 50.0)
+
+	// Ajustar por confianza
+	polarity = (polarity * sentiment.Confidence) + (50.0 * (1.0 - sentiment.Confidence))
+
+	return math.Max(0.0, math.Min(polarity, 100.0))
 }
 
 func (s *ImpactService) calculatePolicyInfluence(article *domain.SemanticArticle, sentiment *domain.SentimentAnalysis) float64 {
 	score := 0.0
 
-	if sentiment != nil && sentiment.RequiresAction {
-		score += 30.0
-	}
-
-	// Verificar categoría de Política pública en Impact Domains
-	if val, ok := article.Impact["domains"].([]interface{}); ok {
-		for _, v := range val {
+	// 1. Dominio de política pública (30 puntos)
+	if domains, ok := article.Impact["domains"].([]interface{}); ok {
+		for _, v := range domains {
 			if str, ok := v.(string); ok {
-				if strings.Contains(strings.ToLower(str), "política") || strings.Contains(strings.ToLower(str), "policy") {
-					score += 25.0
+				lowerStr := strings.ToLower(str)
+				if strings.Contains(lowerStr, "política") ||
+					strings.Contains(lowerStr, "policy") ||
+					strings.Contains(lowerStr, "público") {
+					score += 30.0
 					break
 				}
 			}
 		}
 	}
 
-	govKeywords := []string{"ministerio", "gobierno", "alcaldía", "gobernación", "congreso"}
-	text := strings.ToLower(article.Text)
+	// 2. Menciones de gobierno (20 puntos max)
+	govKeywords := []string{
+		"ministerio", "gobierno", "alcaldía", "gobernación",
+		"congreso", "senado", "cámara", "ley", "decreto",
+		"política pública", "normativa", "regulación",
+	}
+	textLower := strings.ToLower(article.Text)
+	govMentions := 0
 	for _, keyword := range govKeywords {
-		if strings.Contains(text, keyword) {
-			score += 5.0
-			if score >= 20.0 {
-				break
-			}
+		if strings.Contains(textLower, keyword) {
+			govMentions++
+		}
+	}
+	if govMentions > 0 {
+		score += math.Min(float64(govMentions)*4.0, 20.0)
+	}
+
+	// 3. Stakeholders gubernamentales (25 puntos)
+	if article.Stakeholders != nil {
+		if gov, ok := article.Stakeholders["government"].([]interface{}); ok && len(gov) > 0 {
+			score += 25.0
 		}
 	}
 
-	if sentiment != nil && (sentiment.SocialImpact.Sentiment == "positive" ||
-		sentiment.SocialImpact.Sentiment == "negative") {
-		score += 25.0
+	// 4. Impacto social significativo (25 puntos)
+	if sentiment != nil {
+		if sentiment.SocialImpact.Sentiment == "positive" ||
+			sentiment.SocialImpact.Sentiment == "negative" {
+			score += 25.0
+		}
 	}
+
+	// 5. Métricas de alcance (Bonus 20 puntos)
+	reachPoints := 0.0
+	if reach, ok := article.Impact["reach_metrics"].(map[string]interface{}); ok {
+		if muns, ok := reach["municipalities_covered"].(float64); ok && muns > 1 {
+			reachPoints += math.Min(muns*2.0, 10.0)
+		}
+		if depts, ok := reach["departments_covered"].(float64); ok && depts > 0 {
+			reachPoints += math.Min(depts*5.0, 10.0)
+		}
+		if insts, ok := reach["institutions_involved"].(float64); ok && insts > 1 {
+			reachPoints += math.Min(insts*2.0, 10.0)
+		}
+	}
+	score += math.Min(reachPoints, 20.0)
 
 	return math.Min(score, 100.0)
 }
@@ -602,39 +614,89 @@ func (s *ImpactService) calculateEngagement(article *domain.SemanticArticle, sen
 	score := 0.0
 
 	if sentiment == nil {
+		if len(article.Text) > 2000 {
+			score += 20.0
+		}
 		return score
 	}
 
-	if sentiment.IsCrisis {
+	// 1. Impactos múltiples (40 puntos max)
+	impactsCount := 0
+	if sentiment.HealthImpact.Sentiment != "neutral" {
+		impactsCount++
+	}
+	if sentiment.SocialImpact.Sentiment != "neutral" {
+		impactsCount++
+	}
+	if sentiment.EconomicImpact.Sentiment != "neutral" {
+		impactsCount++
+	}
+
+	if impactsCount > 0 {
+		score += math.Min(float64(impactsCount)*15.0, 40.0)
+	}
+
+	// 2. Polaridad fuerte (30 puntos)
+	sentimentStrength := math.Abs(sentiment.SentimentScore)
+	if sentimentStrength > 0.5 {
 		score += 30.0
+	} else if sentimentStrength > 0.3 {
+		score += 20.0
+	} else if sentimentStrength > 0.1 {
+		score += 10.0
 	}
 
-	if sentiment.IsBreakthrough {
-		score += 25.0
-	}
+	// 3. Poblaciones afectadas y métricas (20 puntos)
+	populationPoints := 0.0
 
-	emotionCount := len(sentiment.Emotions)
-	if emotionCount > 0 {
-		emotionScore := math.Min(float64(emotionCount)*7.0, 20.0)
-		score += emotionScore
-	}
-
-	// Verificar poblaciones en Stakeholders
-	populationCount := 0
+	// Verificar Stakeholders (método antiguo/respaldo)
+	stakeholderPopCount := 0
 	if article.Stakeholders != nil {
 		if communities, ok := article.Stakeholders["communities"].([]interface{}); ok {
-			populationCount = len(communities)
+			stakeholderPopCount += len(communities)
+		}
+		if ngos, ok := article.Stakeholders["ngos"].([]interface{}); ok {
+			stakeholderPopCount += len(ngos)
+		}
+	}
+	if stakeholderPopCount > 0 {
+		populationPoints += math.Min(float64(stakeholderPopCount)*7.0, 15.0)
+	}
+
+	// Verificar métricas granulares de Impacto (nuevo)
+	if popImpact, ok := article.Impact["population_impact"].(map[string]interface{}); ok {
+		if hasMetrics, ok := popImpact["has_population_metrics"].(bool); ok && hasMetrics {
+			populationPoints += 5.0 // Bonus por tener métricas
+		}
+		if total, ok := popImpact["total_people_affected"].(float64); ok && total > 0 {
+			// Si el número es grande, dar más relevancia
+			if total > 1000 {
+				populationPoints += 10.0
+			} else if total > 100 {
+				populationPoints += 5.0
+			} else {
+				populationPoints += 2.0
+			}
 		}
 	}
 
-	if populationCount > 0 {
-		popScore := math.Min(float64(populationCount)*5.0, 15.0)
-		score += popScore
-	}
+	score += math.Min(populationPoints, 30.0) // Subir límite a 30 si tiene métricas
 
+	// 4. Contenido extenso (10 puntos)
 	if len(article.Text) > 2000 {
 		score += 10.0
 	}
 
 	return math.Min(score, 100.0)
+}
+
+// ========== HELPERS ==========
+
+func getSliceCount(m map[string]interface{}, key string) int {
+	if val, ok := m[key]; ok {
+		if slice, ok := val.([]interface{}); ok {
+			return len(slice)
+		}
+	}
+	return 0
 }

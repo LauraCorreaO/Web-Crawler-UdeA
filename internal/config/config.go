@@ -44,6 +44,10 @@ type AIConfig struct {
 	BARTServiceURL string        // URL del servicio Python BART
 	BARTEnabled    bool          // Si BART está habilitado (por defecto usa BART si está habilitado)
 	BARTTimeout    time.Duration // Timeout para peticiones BART
+	// Sentiment Analysis (RoBERTuito)
+	SentimentServiceURL string        // URL del servicio Python de Sentiment
+	SentimentEnabled    bool          // Si Sentiment está habilitado
+	SentimentTimeout    time.Duration // Timeout para peticiones Sentiment
 }
 
 // CrawlerConfig configuración del crawler
@@ -80,6 +84,10 @@ func Load() (*Config, error) {
 			BARTServiceURL: getEnv("BART_SERVICE_URL", "http://localhost:8000"),
 			BARTEnabled:    getEnv("BART_ENABLED", "false") == "true",
 			BARTTimeout:    getDurationEnv("BART_TIMEOUT", 30*time.Second),
+			// Sentiment Analysis
+			SentimentServiceURL: getEnv("SENTIMENT_SERVICE_URL", "http://localhost:8000"),
+			SentimentEnabled:    getEnv("SENTIMENT_ENABLED", "true") == "true", // Por defecto habilitado
+			SentimentTimeout:    getDurationEnv("SENTIMENT_TIMEOUT", 30*time.Second),
 		},
 		Crawler: CrawlerConfig{
 			UserAgent:      getEnv("CRAWLER_USER_AGENT", "Mozilla/5.0 (compatible; Googlebot/2.1)"),

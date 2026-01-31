@@ -114,6 +114,26 @@ func (s *GeminiSemanticAnalyzer) buildPrompt(text, topic string) string {
 			"evidence":                    []string{},
 			"has_quantitative_indicators": false,
 			"quantitative_indicators":     []string{},
+			"population_impact": map[string]interface{}{
+				"has_population_metrics": false,
+				"total_people_affected":  0,
+				"population_description": "",
+				"percentage_affected":    "",
+			},
+			"economic_impact": map[string]interface{}{
+				"has_monetary_values":      false,
+				"amounts":                  []string{},
+				"budget_allocation":        "",
+				"jobs_created_or_affected": 0,
+				"economic_sectors":         []string{},
+			},
+			"reach_metrics": map[string]interface{}{
+				"institutions_involved":  0,
+				"municipalities_covered": 0,
+				"departments_covered":    0,
+				"countries_involved":     0,
+				"beneficiary_entities":   []string{},
+			},
 		},
 		"specific_content": map[string]interface{}{
 			"type": contentType,
@@ -149,18 +169,49 @@ CRITERIOS PARA EVALUAR IMPACTO:
 - Nivel: bajo, medio o alto.
 - Horizonte temporal: corto, mediano o largo plazo.
 
-1. CONSIDERA que existe vínculo con la Universidad de Antioquia si ocurre al menos uno:
-- La UdeA es mencionada explícitamente por nombre (has_direct_mention = true).
+CONSIDERA que existe vínculo con la Universidad de Antioquia si ocurre al menos uno:
+- La UdeA es mencionada explícitamente por nombre (has_direct_mention = true). 
+- Si se describe un estudio científico, experimento, metodología o hallazgos has_scientific_output = true.
 - La UdeA participa como operadora, organizadora o ejecutora.
 - Funcionarios, directivos o programas institucionales de la UdeA son citados.
+- Grupos, centros o resultados de investigación asociados a la UdeA participan.
+- Si mencionan nombres de investigadores que participaron en el estudio has_researcher_mention = true
+- Si mencionan nombres de grupos de investigación que participaron en el estudio has_group_mention = true
+- Si mencionan nombres de grupos de investigación que participaron en el estudio has_group_mention = true
 
-2. link_strength debe ser un número entre 0.0 y 1.0 (float).
+link_strength debe ser un número entre 0.0 y 1.0 donde:
+- 0.0 = Sin vínculo con UdeA
+- 0.3-0.5 = Mención indirecta
+- 0.6-0.8 = Vínculo moderado (mención de facultad, investigador)
+- 0.9-1.0 = Vínculo muy fuerte (investigación oficial, declaraciones institucionales)
 
-3. FORMATO DE LISTAS: Todos los campos que son listas deben contener SOLO STRINGS SIMPLES.
+link_type debe ser uno de: "institucional", "investigación", "académico", "administrativo", "cultural", "ninguno", otros que consideres pertinentes
+
+
+POBLACIÓN IMPACTADA:
+- Busca números exactos: "500 familias", "20,000 estudiantes", "1,500 personas"
+- Busca porcentajes: "30%% de la población", "60%% del consumo", "5%% de trabajadores"
+- Si dice "comunidades de 3 municipios" → estimar o indicar rango
+- total_people_affected: extraer número EXACTO si está en el texto
+- population_description: copiar la frase exacta del texto
+   
+IMPACTO ECONÓMICO:
+- Extrae TODOS los montos mencionados con su contexto
+- Incluye: inversiones, presupuestos, ahorros, costos, ingresos generados
+- Formato: ["$50 millones COP en inversión", "€2 millones de presupuesto"]
+- jobs_created_or_affected: número EXACTO de empleos mencionados
+
+ALCANCE GEOGRÁFICO/INSTITUCIONAL:
+- institutions_involved: contar universidades, empresas, ONGs, entidades gubernamentales
+- municipalities_covered: contar municipios mencionados
+- departments_covered: contar departamentos mencionados
+- countries_involved: contar países (si es internacional)
+
+FORMATO DE LISTAS: Todos los campos que son listas deben contener SOLO STRINGS SIMPLES.
    CORRECTO: "universities": ["Universidad Nacional", "Universidad de Medellín"]
    INCORRECTO: "universities": [{"name": "Universidad Nacional"}]
 
-4. Solo llena los campos para los cuales encuentres información en el texto.
+Solo llena los campos para los cuales encuentres información en el texto.
    - Usa [] para listas vacías.
    - Usa "" para strings vacíos.
    - Usa false para booleanos cuando no aplique.
@@ -224,7 +275,7 @@ func (s *GeminiSemanticAnalyzer) cleanAndValidate(data map[string]interface{}, t
 func copyField(source, dest map[string]interface{}, key string) {
 	if val, ok := source[key]; ok {
 		// Aquí se podría agregar validación más estricta recursiva si fuera necesario
-		// Por ahora confiamos en que Gemini respetó la estructura general o que el marshaler lo manejará
+		// Por ahora Gemini respeta la estructura general y el marshaler lo maneja
 		dest[key] = val
 	}
 }

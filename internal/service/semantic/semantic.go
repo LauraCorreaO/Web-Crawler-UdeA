@@ -94,6 +94,18 @@ func (s *SemanticService) mapAnalysisToSemantic(semantic *domain.SemanticArticle
 		if hasMention, ok := linkData["has_direct_mention"].(bool); ok {
 			semantic.UdeALink.HasDirectMention = hasMention
 		}
+		if hasRes, ok := linkData["has_researcher_mention"].(bool); ok {
+			semantic.UdeALink.HasResearcherMention = hasRes
+		}
+		if hasGroup, ok := linkData["has_group_mention"].(bool); ok {
+			semantic.UdeALink.HasGroupMention = hasGroup
+		}
+		if hasRole, ok := linkData["has_institutional_role"].(bool); ok {
+			semantic.UdeALink.HasInstitutionalRole = hasRole
+		}
+		if hasOutput, ok := linkData["has_scientific_output"].(bool); ok {
+			semantic.UdeALink.HasScientificOutput = hasOutput
+		}
 		if strength, ok := linkData["link_strength"].(float64); ok {
 			semantic.UdeALink.LinkStrength = strength
 		}
@@ -149,19 +161,20 @@ func toStringSlice(val interface{}) []string {
 	return []string{}
 }
 
-// Helper para unir listas sin duplicados
-func appendUnique(slice []string, toAdd []string) []string {
-	inputMap := make(map[string]bool)
-	for _, val := range slice {
-		inputMap[val] = true
-	}
-	for _, val := range toAdd {
-		if !inputMap[val] {
-			slice = append(slice, val)
-		}
-	}
-	return slice
-}
+//Borrar
+// // Helper para unir listas sin duplicados
+// func appendUnique(slice []string, toAdd []string) []string {
+// 	inputMap := make(map[string]bool)
+// 	for _, val := range slice {
+// 		inputMap[val] = true
+// 	}
+// 	for _, val := range toAdd {
+// 		if !inputMap[val] {
+// 			slice = append(slice, val)
+// 		}
+// 	}
+// 	return slice
+// }
 
 // ExtractAllSemanticInfo procesa todos los artículos limpiados
 func (s *SemanticService) ExtractAllSemanticInfo(ctx context.Context) (*ExtractResult, error) {

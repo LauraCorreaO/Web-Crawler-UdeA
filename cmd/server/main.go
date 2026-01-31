@@ -56,6 +56,7 @@ func main() {
 	// 5. Inicializar clientes AI
 	var bartClient *ai.BARTClient
 	var semanticAIClient ai.Client // Cliente para el servicio semántico (Gemini)
+	var sentimentClient *ai.SentimentClient
 
 	// Inicializar BART para clasificación (CleanerService)
 	if cfg.AI.BARTEnabled {
@@ -83,6 +84,21 @@ func main() {
 		}
 	} else {
 		loggerInstance.Info("No se proporcionó API Key de Gemini. El análisis semántico estará limitado.")
+	}
+
+	// Inicializar cliente de Sentiment Analysis (Python/RoBERTuito)
+	if cfg.AI.SentimentEnabled {
+		sentimentClient = ai.NewSentimentClient(cfg.AI.SentimentServiceURL, cfg.AI.SentimentTimeout)
+		// Verificar salud del servicio
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = sentimentClient.Health(ctx)
+		cancel()
+		if err == nil {
+			loggerInstance.Info("Cliente de Sentiment Analysis inicializado correctamente", "url", cfg.AI.SentimentServiceURL)
+		} else {
+			loggerInstance.Error("Servicio de Sentiment habilitado pero no disponible", err)
+			sentimentClient = nil
+		}
 	}
 
 	// 6. Crear servicios
@@ -116,6 +132,7 @@ func main() {
 	sentimentService := sentiment.NewSentimentService(
 		semanticArticleRepo,
 		sentimentAnalysisRepo,
+		sentimentClient,
 		loggerInstance,
 	)
 

@@ -104,6 +104,12 @@ var SpecificSchemasEmpty = map[string]interface{}{
 		"applications_or_use_cases": []string{},
 		"institutional_role":        "",
 		"collaborating_entities":    []string{},
+		"scientific_output": map[string]interface{}{
+			"publications_count": 0,
+			"patents_count":      0,
+			"conferences_count":  0,
+			"products_developed": 0,
+		},
 	},
 	"administrative": map[string]interface{}{
 		"administrative_domain": "",
